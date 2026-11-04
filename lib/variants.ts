@@ -4,6 +4,7 @@ import { prisma } from '@/lib/prisma';
 
 export type ProductVariantInput = {
   id?: string;
+  barcode?: string | null;
   sizeLabel?: string | null;
   numericSize?: string | null;
   color?: string | null;
@@ -27,6 +28,7 @@ export type CartVariantItem = {
 export type ProductVariantRow = {
   id: string;
   productId: string;
+  barcode?: string | null;
   sizeLabel: string | null;
   numericSize: string | null;
   color: string | null;
@@ -140,6 +142,7 @@ async function ensureVariantSchemaUncached() {
       "numericSize" TEXT,
       "color" TEXT,
       "sku" TEXT UNIQUE,
+      "barcode" TEXT,
       "stockQuantity" INTEGER NOT NULL DEFAULT 0,
       "price" DOUBLE PRECISION,
       "vendorPrice" DOUBLE PRECISION,
@@ -184,6 +187,13 @@ async function ensureVariantSchemaUncached() {
     }
   }
 
+  try {
+    await prisma.$executeRawUnsafe('ALTER TABLE "ProductVariant" ADD COLUMN "barcode" TEXT');
+  } catch (error) {
+    const message = error instanceof Error ? error.message.toLowerCase() : '';
+    if (!message.includes('duplicate column') && !message.includes('already exists')) throw error;
+  }
+
   await addOrderItemColumn('variantId', 'TEXT');
   await addOrderItemColumn('sizeLabel', 'TEXT');
   await addOrderItemColumn('numericSize', 'TEXT');
@@ -225,6 +235,8 @@ export function normalizeVariants(
       };
       return {
         ...normalizedVariant,
+        id: typeof variant.id === "string" ? variant.id : undefined,
+        barcode: String(variant.barcode || "").trim() || null,
         sku: getUniqueVariantSku(
           String(variant.sku || '').trim(),
           String(fallback.sku || '').trim(),
@@ -256,6 +268,8 @@ export function normalizeVariants(
 
   return [
     {
+      id: undefined,
+      barcode: null,
       sizeLabel: '',
       numericSize: '',
       color: fallback.color || '',
@@ -317,6 +331,7 @@ export async function replaceProductVariants(
         "numericSize",
         "color",
         "sku",
+        "barcode",
         "stockQuantity",
         "price",
         "vendorPrice",
@@ -333,6 +348,7 @@ export async function replaceProductVariants(
         ${variant.numericSize || null},
         ${variant.color || null},
         ${availableSku},
+        ${variant.barcode},
         ${variant.stockQuantity},
         ${variant.price},
         ${variant.vendorPrice},

@@ -51,6 +51,7 @@ type VariantFormRow = {
   color: string;
   sku: string;
   barcode: string;
+  persistedId?: string;
   stockQuantity: string;
   price: string;
   vendorPrice: string;
@@ -769,7 +770,7 @@ function getSpecTemplate(categoryText: string): SpecTemplate {
         "Select capacity, concern, flavour/shade and shelf-life details like a catalog form. Variant stock can be added by pack size or shade in the next step.",
       fields: [
         { name: "productType", label: "Product Type", placeholder: "Select product type", options: ["Shampoo", "Conditioner", "Hair oil", "Face wash", "Cream", "Serum", "Soap", "Makeup", "Grocery pack", "Health supplement"] },
-        { name: "size", label: "Capacity / Net Quantity", placeholder: "Select quantity", options: ["50 ml", "100 ml", "200 ml", "500 ml", "1 litre", "50 g", "100 g", "250 g", "500 g", "1 kg", "Pack of 2", "Pack of 4"] },
+        { name: "size", label: "Capacity / Net Quantity", placeholder: "e.g. 300 mL" },
         { name: "material", label: "Concern / Ingredient Type", placeholder: "Select concern/type", options: ["Hair fall", "Dandruff", "Dry skin", "Oily skin", "Herbal", "Ayurvedic", "Organic", "Vitamin C", "Protein", "Not applicable"] },
         { name: "fabricType", label: "Flavour / Shade / Fragrance", placeholder: "Select flavour/shade", options: ["Natural", "Rose", "Aloe vera", "Lemon", "Chocolate", "Vanilla", "Black", "Brown", "Nude", "Not applicable"] },
         { name: "fitment", label: "Ideal For / Usage", placeholder: "Men / women / kids / daily use", multiline: true },
@@ -924,6 +925,7 @@ export default function ProductUploadPage() {
   const [categorySearch, setCategorySearch] = useState("");
   const [managedTemplate, setManagedTemplate] = useState<ManagedUploadTemplate | null>(null);
 
+  const [editingId, setEditingId] = useState("");
   const [form, setForm] = useState({
     title: "",
     description: "",
@@ -951,7 +953,7 @@ export default function ProductUploadPage() {
     searchKeywords: "",
     sku: "",
     hsnCode: "",
-    gstPercent: "18",
+    gstPercent: "",
     manufacturerName: "",
     manufacturerAddress: "",
     packerName: "",
@@ -1056,6 +1058,8 @@ export default function ProductUploadPage() {
   ]
     .filter(Boolean)
     .join(" / ");
+  const packProduct = /\b(shampoo|conditioner|hair care)\b/i.test(categoryContext);
+  const pricingReady = Number(form.vendorPrice) > 0 && Number(form.mrp) > 0;
   const managedProductTypes = managedTemplate?.productTypes?.filter(Boolean) || [];
   const productTypeOptions =
     managedProductTypes.length > 0
@@ -1093,8 +1097,8 @@ export default function ProductUploadPage() {
     [variants],
   );
   const specTemplate = useMemo(
-    () => managedTemplate?.specTemplate || getSpecTemplate(categoryContext),
-    [categoryContext, managedTemplate?.specTemplate],
+    () => packProduct ? getSpecTemplate("shampoo") : managedTemplate?.specTemplate || getSpecTemplate(categoryContext),
+    [categoryContext, managedTemplate?.specTemplate, packProduct],
   );
 
   useEffect(() => {
@@ -1219,11 +1223,69 @@ export default function ProductUploadPage() {
     };
   }, [form.categoryId, form.subcategoryId]);
 
+  useEffect(() => {
+    const id = new URLSearchParams(window.location.search).get("edit");
+    if (!id) return;
+    const controller = new AbortController();
+    setEditingId(id);
+    setLoading(true);
+    async function loadEdit() {
+      try {
+        const res = await fetch("/api/vendor/products?id=" + encodeURIComponent(id!), { cache: "no-store", signal: controller.signal });
+        const { products } = await res.json();
+        const product = products?.[0];
+        if (!res.ok || !product) throw new Error("Product could not be opened for editing.");
+        setMode("single");
+        setStep("basic");
+        const description = String(product.description ?? "");
+        const fields = Object.fromEntries(description.split("\n").flatMap(line => {
+          const split = line.indexOf(": ");
+          return split < 0 ? [] : [[line.slice(0, split), line.slice(split + 2)]];
+        }));
+        setForm(current => ({ ...current, title: product.name,
+          description: description.split(/\n\n(?:Catalog path|Compliance details|Product details):/)[0],
+          sku: product.sku ?? "", categoryId: product.categoryId ?? "", subcategoryId: product.subcategoryId ?? "",
+          imageUrls: (product.images ?? []).join("\n"),
+          vendorPrice: String(product.vendorPrice ?? ""), mrp: String(product.mrp ?? ""),
+          platformCommissionPercent: String(product.platformCommissionPercent ?? ""),
+          weightGrams: String(product.weightGrams ?? ""), packageSize: product.packageSize ?? "AUTO",
+          shippingCharge: String(product.shippingCharge ?? ""), codCharge: String(product.codCharge ?? 0),
+          fragile: product.fragile ?? false, gstPercent: (fields.GST ?? "").replace(/%$/, ""), hsnCode: fields["HSN Code"] ?? "",
+          brand: fields.Brand ?? "", productType: fields["Product type"] ?? "", size: fields.Size ?? "", color: fields.Color ?? "",
+          modelNumber: fields["Model number"] ?? "", partNumber: fields["Part number"] ?? "", condition: fields.Condition ?? "",
+          warranty: fields.Warranty ?? "", availableSizes: fields["Available sizes"] ?? "", brandSizeMapping: fields["Brand size mapping"] ?? "",
+          material: fields.Material ?? "", fitment: fields["Compatibility / fitment"] ?? "", returnPolicy: fields["Return policy"] ?? "",
+          seatingCapacity: fields["Seating / capacity"] ?? "", dimensions: fields.Dimensions ?? "", fabricType: fields["Fabric type"] ?? "",
+          foamType: fields["Foam type"] ?? "", chest: fields["Chest / bust"] ?? "", sleeveLength: fields["Sleeve / shoulder"] ?? "",
+          voltage: fields["Voltage / power"] ?? "", partType: fields["Part type"] ?? "",
+          searchKeywords: fields["Search keywords"] ?? "", manufacturerName: fields.Manufacturer ?? "",
+          manufacturerAddress: fields["Manufacturer address"] ?? "", packerName: fields.Packer ?? "", packerAddress: fields["Packer address"] ?? "",
+          countryOfOrigin: fields["Country of origin"] ?? "", bisCertificateUrl: fields["BIS / safety certificate"] ?? "",
+          fssaiLicenseUrl: fields["FSSAI license"] ?? "", brandAuthorizationUrl: fields["Brand authorization"] ?? "",
+          safetyCertificateUrl: fields["Product safety certificate"] ?? "", warrantyDocumentUrl: fields["Warranty document"] ?? "",
+        }));
+        type SavedRow = Partial<Record<"sizeLabel" | "numericSize" | "color" | "sku" | "barcode" | "imageUrl", string>> & { id: string; stockQuantity: number; price?: number; vendorPrice?: number; mrp?: number; lowStockThreshold?: number };
+        setVariants(product.variants?.length ? product.variants.map((row: SavedRow, index: number) => ({
+          ...createVariantRow(index), id: row.id, persistedId: row.id, sizeLabel: row.sizeLabel ?? "", numericSize: row.numericSize ?? "",
+          color: row.color ?? "", sku: row.sku ?? "", barcode: row.barcode ?? "", stockQuantity: String(row.stockQuantity),
+          price: row.price == null || row.price === product.price ? "" : String(row.price),
+          vendorPrice: row.vendorPrice == null || row.vendorPrice === product.vendorPrice ? "" : String(row.vendorPrice),
+          mrp: row.mrp == null || row.mrp === product.mrp ? "" : String(row.mrp), imageUrl: row.imageUrl ?? "",
+          lowStockThreshold: String(row.lowStockThreshold ?? 3),
+        })) : [createVariantRow(0)]);
+      } catch { if (!controller.signal.aborted) setError("Product could not be opened for editing."); }
+      finally { if (!controller.signal.aborted) setLoading(false); }
+    }
+    void loadEdit();
+    return () => controller.abort();
+  }, []);
+
   function handleChange(
     e: React.ChangeEvent<
       HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement
     >,
   ) {
+    setError("");
     const { name, value } = e.target;
     const nextValue =
       e.target instanceof HTMLInputElement && e.target.type === "checkbox"
@@ -1304,6 +1366,7 @@ export default function ProductUploadPage() {
     field: keyof Omit<VariantFormRow, "id">,
     value: string | boolean,
   ) {
+    setError("");
     setVariants((currentRows) =>
       currentRows.map((row) =>
         row.id === id
@@ -1348,6 +1411,11 @@ export default function ProductUploadPage() {
   }
 
   function addVariantRow() {
+    setError("");
+    if (packProduct) {
+      setVariants(rows => [...rows.map(row => rows.length === 1 && !row.sizeLabel ? { ...row, sizeLabel: form.size } : row), createVariantRow(rows.length)]);
+      return;
+    }
     const example =
       structuredVariantConfig.examplePreview[
         variants.length % structuredVariantConfig.examplePreview.length
@@ -1370,9 +1438,9 @@ export default function ProductUploadPage() {
         color: previewColor,
         sku: buildVariantSku(form.sku, draftRow, currentRows.length),
         stockQuantity: "0",
-        price: form.vendorPrice ? String(pricingPreview.finalCustomerPrice) : "",
+        price: "",
         vendorPrice: form.vendorPrice,
-        mrp: form.mrp || "",
+        mrp: "",
         imageUrl: images[0] || "",
       },
     ]);
@@ -1399,7 +1467,7 @@ export default function ProductUploadPage() {
         stockQuantity: "0",
         price: "",
         vendorPrice: form.vendorPrice,
-        mrp: form.mrp || "",
+        mrp: "",
         imageUrl: images[index] || images[0] || "",
       })),
     );
@@ -1488,10 +1556,8 @@ export default function ProductUploadPage() {
   }
 
   function deleteSelectedVariants() {
-    setVariants((currentRows) => {
-      const remainingRows = currentRows.filter((row) => !row.selected);
-      return remainingRows.length ? remainingRows : currentRows;
-    });
+    setError("");
+    setVariants((currentRows) => currentRows.filter((row) => !row.selected));
   }
 
   function autoFixVariantSkus() {
@@ -1499,11 +1565,8 @@ export default function ProductUploadPage() {
   }
 
   function removeVariantRow(id: string) {
-    setVariants((currentRows) =>
-      currentRows.length === 1
-        ? currentRows
-        : currentRows.filter((row) => row.id !== id),
-    );
+    setError("");
+    setVariants((currentRows) => currentRows.filter((row) => row.id !== id));
   }
 
   function buildDescription() {
@@ -1762,49 +1825,8 @@ export default function ProductUploadPage() {
     e.preventDefault();
     setError("");
 
-    if (!form.title || !form.vendorPrice || !form.categoryId) {
-      setError("Please fill product name, vendor price and category.");
-      return;
-    }
-
-    if (subcategoryOptions.length > 0 && !form.subcategoryId) {
-      setError("Please select a subcategory for this category.");
-      setStep("basic");
-      return;
-    }
-
-    if (images.length === 0) {
-      setError("Please upload at least one front product image.");
-      setStep("images");
-      return;
-    }
-
-    const validVariants = variants.filter(
-      (variant) =>
-        variant.sizeLabel.trim() ||
-        variant.numericSize.trim() ||
-        variant.color.trim() ||
-        variant.sku.trim() ||
-        Number(variant.stockQuantity || 0) > 0,
-    );
-
-    if (validVariants.length === 0) {
-      setError("Please add at least one size/color/stock variant.");
-      setStep("variants");
-      return;
-    }
-
-    const preparedVariants = prepareUniqueVariantRows(validVariants, form.sku);
-    const variantRowErrors = validateVendorVariantRows(preparedVariants);
-    if (variantRowErrors.length > 0) {
-      setError(variantRowErrors[0]);
-      setStep("variants");
-      return;
-    }
-
-    if (duplicateVariantSkus.length > 0) {
-      setVariants((currentRows) => prepareUniqueVariantRows(currentRows, form.sku));
-    }
+    const preparedVariants = validateSaleRows();
+    if (!preparedVariants) return;
 
     setLoading(true);
     const totalVariantStock = preparedVariants.reduce(
@@ -1819,89 +1841,93 @@ export default function ProductUploadPage() {
         .filter(Boolean)[0] ||
       "";
 
-    const response = await fetch("/api/products/create", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        name: form.title,
-        description: buildDescription() || "No description provided.",
-        brand: form.brand,
-        modelNumber: form.modelNumber,
-        partNumber: form.partNumber,
-        productType: form.productType,
-        condition: form.condition,
-        warranty: form.warranty,
-        color: form.color,
-        size: form.size,
-        availableSizes: form.availableSizes,
-        brandSizeMapping: form.brandSizeMapping,
-        material: form.material,
-        fitment: form.fitment,
-        returnPolicy: form.returnPolicy,
-        searchKeywords: form.searchKeywords,
-        sku: form.sku,
-        price: pricingPreview.finalCustomerPrice,
-        mrp: Number(form.mrp || pricingPreview.mrp),
-        vendorPrice: Number(form.vendorPrice),
-        discountPercent: form.discountPercent
-          ? Number(form.discountPercent)
-          : undefined,
-        platformCommissionPercent: Number(form.platformCommissionPercent || 10),
-        weightGrams: form.weightGrams ? Number(form.weightGrams) : undefined,
-        packageSize: form.packageSize,
-        fragile: form.fragile,
-        packagingCharge: pricingPreview.packagingCharge,
-        shippingCharge: form.shippingCharge
-          ? Number(form.shippingCharge)
-          : undefined,
-        codCharge: Number(form.codCharge || 0),
-        inventory: form.stock ? Number(form.stock) : totalVariantStock,
-        variants: preparedVariants.map((variant) => ({
-          sizeLabel: variant.sizeLabel || fallbackVariantSize,
-          numericSize: variant.numericSize,
-          color: variant.color || form.color,
-          sku: variant.sku,
-          stockQuantity: Number(variant.stockQuantity || 0),
-          price: variant.price
-            ? Number(variant.price)
-            : pricingPreview.finalCustomerPrice,
-          vendorPrice: variant.vendorPrice
-            ? Number(variant.vendorPrice)
-            : Number(form.vendorPrice || 0),
-          mrp: variant.mrp ? Number(variant.mrp) : Number(form.mrp || 0),
-          imageUrl: variant.imageUrl,
-          lowStockThreshold: Number(variant.lowStockThreshold || 3),
-          barcode: variant.barcode,
-          weight: variant.weight ? Number(variant.weight) : undefined,
-          active: variant.active,
-          isDefault: variant.isDefault,
-        })),
-        categoryId: form.categoryId,
-        subcategoryId: form.subcategoryId,
-        images,
-      }),
-    });
+    try {
+      const response = await fetch("/api/products/create", {
+        method: editingId ? "PATCH" : "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          productId: editingId || undefined,
+          name: form.title,
+          description: buildDescription() || "No description provided.",
+          brand: form.brand,
+          modelNumber: form.modelNumber,
+          partNumber: form.partNumber,
+          productType: form.productType,
+          condition: form.condition,
+          warranty: form.warranty,
+          color: form.color,
+          size: form.size,
+          availableSizes: form.availableSizes,
+          brandSizeMapping: form.brandSizeMapping,
+          material: form.material,
+          fitment: form.fitment,
+          returnPolicy: form.returnPolicy,
+          searchKeywords: form.searchKeywords,
+          sku: form.sku,
+          price: pricingPreview.finalCustomerPrice,
+          mrp: Number(form.mrp || pricingPreview.mrp),
+          vendorPrice: Number(form.vendorPrice),
+          discountPercent: form.discountPercent
+            ? Number(form.discountPercent)
+            : undefined,
+          platformCommissionPercent: Number(form.platformCommissionPercent || 10),
+          weightGrams: form.weightGrams ? Number(form.weightGrams) : undefined,
+          packageSize: form.packageSize,
+          fragile: form.fragile,
+          packagingCharge: pricingPreview.packagingCharge,
+          shippingCharge: form.shippingCharge
+            ? Number(form.shippingCharge)
+            : undefined,
+          codCharge: Number(form.codCharge || 0),
+          inventory: totalVariantStock,
+          variants: preparedVariants.map((variant) => ({
+            id: variant.persistedId,
+            sizeLabel: variant.sizeLabel || fallbackVariantSize,
+            numericSize: variant.numericSize,
+            color: variant.color || form.color,
+            sku: variant.sku,
+            stockQuantity: Number(variant.stockQuantity || 0),
+            price: variant.price
+              ? Number(variant.price)
+              : pricingPreview.finalCustomerPrice,
+            vendorPrice: variant.vendorPrice
+              ? Number(variant.vendorPrice)
+              : Number(form.vendorPrice || 0),
+            mrp: variant.mrp ? Number(variant.mrp) : Number(form.mrp || 0),
+            imageUrl: variant.imageUrl,
+            lowStockThreshold: Number(variant.lowStockThreshold || 3),
+            barcode: variant.barcode,
+            weight: variant.weight ? Number(variant.weight) : undefined,
+            active: variant.active,
+            isDefault: variant.isDefault,
+          })),
+          categoryId: form.categoryId,
+          subcategoryId: form.subcategoryId,
+          images,
+        }),
+      });
 
-    const data = await response.json();
-    setLoading(false);
+      const data = await response.json();
 
-    if (!response.ok) {
-      if (response.status === 401) {
-        router.push("/login?role=vendor&next=/vendor/dashboard/upload");
+      if (!response.ok) {
+        if (response.status === 401) {
+          router.push("/login?role=vendor&next=/vendor/dashboard/upload");
+          return;
+        }
+
+        if (response.status === 403) {
+          router.push("/vendor/dashboard");
+          return;
+        }
+
+        setError(data.error || "Product save failed.");
         return;
       }
 
-      if (response.status === 403) {
-        router.push("/vendor/dashboard");
-        return;
-      }
-
-      setError(data.error || "Product save failed.");
-      return;
-    }
-
-    router.push("/vendor/dashboard");
-    router.refresh();
+      router.push("/vendor/dashboard");
+      router.refresh();
+    } catch { setError("Product save failed. Please try again."); }
+    finally { setLoading(false); }
   }
 
   function goToBasic() {
@@ -1944,28 +1970,41 @@ export default function ProductUploadPage() {
     setStep("variants");
   }
 
-  function goToFinal() {
-    setError("");
-    const hasVariant = variants.some(
-      (variant) =>
-        variant.sizeLabel.trim() ||
-        variant.numericSize.trim() ||
-        variant.color.trim() ||
-        variant.sku.trim() ||
-        Number(variant.stockQuantity || 0) > 0,
-    );
-    if (!hasVariant) {
-      setError("Please add at least one product variant row.");
-      return;
+  function validateSaleRows() {
+    const fail = (message: string, target: SingleStep = "variants") => {
+      setError(message); setStep(target); return null;
+    };
+    if (!images.length) return fail("Please upload at least one front product image.", "images");
+    if (!form.title.trim() || !form.categoryId) return fail("Please fill product name and category.", "basic");
+    if (subcategoryOptions.length && !form.subcategoryId) return fail("Please select a subcategory.", "basic");
+    const missingSpec = specTemplate.fields.find(field => field.required && !String((form as Record<string, unknown>)[field.name] || "").trim());
+    if (missingSpec) return fail("Please complete required field: " + missingSpec.label + ".", "specs");
+    if (!pricingReady) return fail("Enter a positive Vendor Base Price and MRP.", "specs");
+    if (pricingPreview.finalCustomerPrice > Number(form.mrp)) return fail("Customer Price cannot exceed MRP.", "specs");
+    if (!variants.length) return fail("Add at least one sellable row in Step 4.");
+    const rows = variants.map(row => ({ ...row,
+      sizeLabel: packProduct && variants.length === 1 ? row.sizeLabel.trim() || form.size.trim() : row.sizeLabel,
+      sku: row.sku.trim() || (variants.length === 1 ? form.sku.trim() : ""),
+    }));
+    for (const [index, row] of rows.entries()) {
+      const label = "Row " + (index + 1);
+      if (!row.sku) return fail(label + ": enter SKU.");
+      if (packProduct && !row.sizeLabel.trim()) return fail(label + ": enter pack size.");
+      if (!packProduct && sizeDimensionConfig.dimension?.required && !row.sizeLabel.trim()) return fail(label + ": select size.");
+      if (!packProduct && colorDimensionConfig.dimension?.required && !row.color.trim()) return fail(label + ": select colour.");
+      if (!row.stockQuantity.trim() || !Number.isSafeInteger(Number(row.stockQuantity)) || Number(row.stockQuantity) < 0) return fail(label + ": enter non-negative whole-number stock.");
+      if ([row.price, row.mrp, row.vendorPrice].some(value => value && !(Number(value) > 0))) return fail(label + ": enter positive pricing overrides.");
     }
-    const variantRowErrors = validateVendorVariantRows(variants);
-    if (variantRowErrors.length > 0) {
-      setError(variantRowErrors[0]);
-      return;
-    }
-    setStep("final");
+    const errors = validateVendorVariantRows(rows.map(row => ({ ...row,
+      price: row.price || String(pricingPreview.finalCustomerPrice), mrp: row.mrp || form.mrp,
+    })));
+    return errors.length ? fail(errors[0]) : rows;
   }
 
+  function goToFinal() {
+    setError("");
+    if (validateSaleRows()) setStep("final");
+  }
   if (checkingAccess) {
     return (
       <div className="min-h-screen bg-gray-100">
@@ -2269,7 +2308,7 @@ export default function ProductUploadPage() {
                   >
                     Back to upload choices
                   </button>
-                  <h2 className="mt-2 text-2xl font-black">Add Single Catalog</h2>
+                  <h2 className="mt-2 text-2xl font-black">{editingId ? "Edit Catalog Product" : "Add Single Catalog"}</h2>
                 </div>
                 <div className="flex flex-wrap gap-2">
                   {[
@@ -2282,7 +2321,7 @@ export default function ProductUploadPage() {
                     <button
                       key={key}
                       type="button"
-                      onClick={() => setStep(key as SingleStep)}
+                      onClick={() => { setError(""); if (key === "final") goToFinal(); else setStep(key as SingleStep); }}
                       className={`rounded-full px-4 py-2 text-sm font-bold ${
                         step === key
                           ? "bg-[#4b2bbf] text-white"
@@ -2310,7 +2349,7 @@ export default function ProductUploadPage() {
                 </p>
                 <div className="mt-5 grid gap-4 md:grid-cols-2">
                   <input name="title" value={form.title} onChange={handleChange} placeholder="Product Name *" className="rounded-xl border p-3" required />
-                  <input name="sku" value={form.sku} onChange={handleChange} placeholder="Main SKU / Style code" className="rounded-xl border p-3" />
+                  <label className="text-sm font-medium">Product SKU / Style code<input name="sku" value={form.sku} onChange={handleChange} className="block w-full rounded-xl border p-3" /></label>
                   <input name="brand" value={form.brand} onChange={handleChange} placeholder="Brand" className="rounded-xl border p-3" />
                   <input name="modelNumber" value={form.modelNumber} onChange={handleChange} placeholder="Model Number" className="rounded-xl border p-3" />
                   <input name="partNumber" value={form.partNumber} onChange={handleChange} placeholder="MPN / Part Number" className="rounded-xl border p-3" />
@@ -2637,23 +2676,23 @@ export default function ProductUploadPage() {
                   </section>
                   )}
 
-                  {step === "final" && (
+                  {step === "specs" && (
                   <>
                   <section className="rounded-2xl bg-white p-5 shadow-sm">
                     <h3 className="text-xl font-black">Pricing, GST and Packaging</h3>
                     <div className="mt-5 grid gap-4 md:grid-cols-3">
-                      <input type="number" name="vendorPrice" value={form.vendorPrice} onChange={handleChange} placeholder="Vendor price / payout *" className="rounded-xl border p-3" min="1" required />
-                      <input type="number" name="mrp" value={form.mrp} onChange={handleChange} placeholder="MRP" className="rounded-xl border p-3" min="1" />
-                      <input type="number" name="discountPercent" value={form.discountPercent} onChange={handleChange} placeholder="Discount %" className="rounded-xl border p-3" min="0" />
-                      <select name="gstPercent" value={form.gstPercent} onChange={handleChange} className="rounded-xl border bg-white p-3">
+                      <label className="text-sm font-medium">Vendor Base Price<input type="number" name="vendorPrice" value={form.vendorPrice} onChange={handleChange} placeholder="Vendor Base Price" className="block w-full rounded-xl border p-3" min="1" required /></label>
+                      <label className="text-sm font-medium">MRP<input type="number" name="mrp" value={form.mrp} onChange={handleChange} placeholder="MRP" className="block w-full rounded-xl border p-3" min="1" /></label>
+                      <label className="text-sm font-medium">Discount %<input type="number" name="discountPercent" value={form.discountPercent} onChange={handleChange} placeholder="Discount %" className="block w-full rounded-xl border p-3" min="0" /></label>
+                      <label className="text-sm font-medium">GST %<select name="gstPercent" value={form.gstPercent} onChange={handleChange} className="block w-full rounded-xl border bg-white p-3">
                         <option value="">GST %</option>
                         {["0", "5", "12", "18", "28"].map((gst) => (
                           <option key={gst} value={gst}>
                             {gst}%
                           </option>
                         ))}
-                      </select>
-                      <select name="hsnCode" value={form.hsnCode} onChange={handleChange} className="rounded-xl border bg-white p-3">
+                      </select></label>
+                      <label className="text-sm font-medium">HSN code<select name="hsnCode" value={form.hsnCode} onChange={handleChange} className="block w-full rounded-xl border bg-white p-3">
                         <option value="">HSN Code</option>
                         <option value="4202">4202 - Bags, wallets, travel goods</option>
                         <option value="6403">6403 - Leather footwear</option>
@@ -2662,9 +2701,9 @@ export default function ProductUploadPage() {
                         <option value="6109">6109 - T-shirts</option>
                         <option value="3305">3305 - Hair care products</option>
                         <option value="8504">8504 - Electrical parts/adaptors</option>
-                      </select>
-                      <input type="number" name="platformCommissionPercent" value={form.platformCommissionPercent} onChange={handleChange} placeholder="Commission %" className="rounded-xl border p-3" min="0" />
-                      <input type="number" name="weightGrams" value={form.weightGrams} onChange={handleChange} placeholder="Net Weight (grams)" className="rounded-xl border p-3" min="0" />
+                      </select></label>
+                      <label className="text-sm font-medium">Commission %<input type="number" name="platformCommissionPercent" value={form.platformCommissionPercent} onChange={handleChange} placeholder="Commission %" className="block w-full rounded-xl border p-3" min="0" /></label>
+                      <label className="text-sm font-medium">Net weight (g)<input type="number" name="weightGrams" value={form.weightGrams} onChange={handleChange} placeholder="Net Weight (grams)" className="block w-full rounded-xl border p-3" min="0" /></label>
                       <select name="packageSize" value={form.packageSize} onChange={handleChange} className="rounded-xl border p-3">
                         {PACKAGE_SIZE_OPTIONS.map((option) => (
                           <option key={option.value} value={option.value}>
@@ -2679,8 +2718,8 @@ export default function ProductUploadPage() {
                     </div>
                     <div className="mt-5 grid gap-3 rounded-2xl border border-pink-100 bg-pink-50 p-4 text-sm md:grid-cols-5">
                       {[
-                        ["Customer price", formatRupees(pricingPreview.finalCustomerPrice)],
-                        ["Vendor payout", formatRupees(pricingPreview.vendorPayout)],
+                        ["Customer Price", pricingReady ? formatRupees(pricingPreview.finalCustomerPrice) : "Enter base price and MRP"],
+                        ["Estimated Payout", pricingReady ? formatRupees(pricingPreview.vendorPayout) : "—"],
                         ["Platform fee", formatRupees(pricingPreview.platformCommissionAmount)],
                         ["Packaging", formatRupees(pricingPreview.packagingCharge)],
                         ["Delivery", formatRupees(pricingPreview.shippingCharge)],
@@ -2705,9 +2744,9 @@ export default function ProductUploadPage() {
                         </p>
                       </div>
                       <div className="flex flex-wrap gap-2">
-                        <button type="button" onClick={applyVariantTemplate} className="rounded-xl border border-blue-200 bg-blue-50 px-4 py-2 text-sm font-bold text-blue-800">
+                        {!packProduct && <button type="button" onClick={applyVariantTemplate} className="rounded-xl border border-blue-200 bg-blue-50 px-4 py-2 text-sm font-bold text-blue-800">
                           Use Preview Rows (0 Stock)
-                        </button>
+                        </button>}
                         <button type="button" onClick={addVariantRow} className="rounded-xl bg-blue-700 px-4 py-2 text-sm font-bold text-white">
                           Add Variant Row
                         </button>
@@ -2716,6 +2755,7 @@ export default function ProductUploadPage() {
                         </button>
                       </div>
                     </div>
+                    {packProduct ? <p className="mt-4 text-sm">Use one sellable row per pack size. Stock and barcode belong to each row.</p> : <>
                     <div className="mt-4 rounded-2xl border border-violet-100 bg-violet-50 p-4 text-sm text-slate-700">
                       <p className="font-black text-violet-900">{structuredVariantConfig.selectedStyle}</p>
                       <p className="mt-1">
@@ -2815,6 +2855,7 @@ export default function ProductUploadPage() {
                         </div>
                       </div>
                     </div>
+                    </>}
                     {duplicateVariantSkus.length > 0 && (
                       <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm font-semibold text-amber-900">
                         Duplicate variant SKU found: {duplicateVariantSkus.join(", ")}. Click Auto-fix SKUs or edit SKU suffixes before submit.
@@ -2864,6 +2905,7 @@ export default function ProductUploadPage() {
                               </div>
                             </div>
                             <div className="mt-4 grid gap-3 md:grid-cols-2 xl:grid-cols-4">
+                              {packProduct ? <label>Pack size<input value={variant.sizeLabel || (variants.length === 1 ? form.size : "")} onChange={(event) => updateVariantRow(variant.id, "sizeLabel", event.target.value)} placeholder="e.g. 300 mL" className="block w-full rounded-xl border p-3" /></label> : <>
                               <select
                                 value={variant.sizeLabel}
                                 onChange={(event) => updateVariantRow(variant.id, "sizeLabel", event.target.value)}
@@ -2894,27 +2936,27 @@ export default function ProductUploadPage() {
                                 {getVariantOptionValues("color", variantConfig).map((option) => (
                                   <option key={`legacy-${option}`} value={option} />
                                 ))}
-                              </datalist>
-                              <input
+                              </datalist></>}
+                              <label className="text-sm font-medium">Variant SKU<input
                                 value={variant.sku}
                                 onChange={(event) => updateVariantRow(variant.id, "sku", event.target.value)}
                                 placeholder={form.sku ? `${form.sku}-SIZE-COLOR` : variantConfig.skuPlaceholder}
-                                className="rounded-xl border p-3 text-sm"
-                              />
-                              <input
+                                className="block w-full rounded-xl border p-3 text-sm"
+                              /></label>
+                              <label className="text-sm font-medium">Barcode<input
                                 value={variant.barcode}
                                 onChange={(event) => updateVariantRow(variant.id, "barcode", event.target.value)}
                                 placeholder="Barcode"
-                                className="rounded-xl border p-3 text-sm"
-                              />
-                              <input
+                                className="block w-full rounded-xl border p-3 text-sm"
+                              /></label>
+                              <label className="text-sm font-medium">Stock<input
                                 type="number"
                                 value={variant.stockQuantity}
                                 onChange={(event) => updateVariantRow(variant.id, "stockQuantity", event.target.value)}
                                 placeholder="Stock"
-                                className="rounded-xl border p-3 text-sm"
+                                className="block w-full rounded-xl border p-3 text-sm"
                                 min="0"
-                              />
+                              /></label>
                               <input
                                 type="number"
                                 value={variant.lowStockThreshold}
@@ -2923,30 +2965,32 @@ export default function ProductUploadPage() {
                                 className="rounded-xl border p-3 text-sm"
                                 min="0"
                               />
-                              <input
+                              {(!packProduct || variants.length > 1 || variant.price || variant.vendorPrice || variant.mrp) && <details className="rounded-xl border p-3"><summary>Pricing overrides</summary>
+<label className="text-sm font-medium">Customer Price override<input
                                 type="number"
                                 value={variant.price}
                                 onChange={(event) => updateVariantRow(variant.id, "price", event.target.value)}
-                                placeholder={String(pricingPreview.finalCustomerPrice)}
-                                className="rounded-xl border p-3 text-sm"
+                                placeholder={pricingReady ? String(pricingPreview.finalCustomerPrice) : "Inherit product price"}
+                                className="block w-full rounded-xl border p-3 text-sm"
                                 min="0"
-                              />
-                              <input
+                              /></label>
+                              <label className="text-sm font-medium">Vendor Base Price override<input
                                 type="number"
                                 value={variant.vendorPrice}
                                 onChange={(event) => updateVariantRow(variant.id, "vendorPrice", event.target.value)}
                                 placeholder={form.vendorPrice || "Vendor payout"}
-                                className="rounded-xl border p-3 text-sm"
+                                className="block w-full rounded-xl border p-3 text-sm"
                                 min="0"
-                              />
-                              <input
+                              /></label>
+                              <label className="text-sm font-medium">MRP override<input
                                 type="number"
                                 value={variant.mrp}
                                 onChange={(event) => updateVariantRow(variant.id, "mrp", event.target.value)}
                                 placeholder={form.mrp || "MRP"}
-                                className="rounded-xl border p-3 text-sm"
+                                className="block w-full rounded-xl border p-3 text-sm"
                                 min="0"
-                              />
+                              /></label>
+                              </details>}
                               <input
                                 type="number"
                                 value={variant.weight}
@@ -3040,16 +3084,16 @@ export default function ProductUploadPage() {
                       <input name="countryOfOrigin" value={form.countryOfOrigin} onChange={handleChange} placeholder="Country of Origin" className="rounded-xl border p-3" />
                     </div>
                     <div className="mt-5 grid gap-4 md:grid-cols-2">
-                      <FileUploadField
+                      {(!packProduct || form.bisCertificateUrl) && <FileUploadField
                         label="BIS / ISI / Safety certificate"
                         purpose="kyc"
                         onUploaded={(url) => setForm((current) => ({ ...current, bisCertificateUrl: url }))}
-                      />
-                      <FileUploadField
+                      />}
+                      {(/\b(food|grocery|groceries|supplement)\b/i.test(categoryContext) || form.fssaiLicenseUrl) && <FileUploadField
                         label="FSSAI / food license"
                         purpose="kyc"
                         onUploaded={(url) => setForm((current) => ({ ...current, fssaiLicenseUrl: url }))}
-                      />
+                      />}
                       <FileUploadField
                         label="Brand authorization"
                         purpose="kyc"
@@ -3065,11 +3109,16 @@ export default function ProductUploadPage() {
 
                   <section className="rounded-2xl bg-white p-5 shadow-sm">
                     <h3 className="text-xl font-black">Final QC Checklist</h3>
+                    <p>{form.title} · {selectedCategoryName} / {selectedSubcategoryName}</p>
+                    <p>Product SKU: {form.sku || "Not set"} · GST: {form.gstPercent || "Not set"} · HSN: {form.hsnCode || "Not set"}</p>
+                    <p>Vendor Base Price: {formatRupees(form.vendorPrice)} · MRP: {formatRupees(form.mrp)} · Customer Price: {formatRupees(pricingPreview.finalCustomerPrice)} · Estimated Payout: {formatRupees(pricingPreview.vendorPayout)}</p>
+                    <ul>{variants.map(row => <li key={row.id}>{row.sizeLabel || form.size} {row.color} · SKU: {row.sku || form.sku} · Barcode: {row.barcode || "Not set"} · Stock: {row.stockQuantity} · Price: {formatRupees(row.price || pricingPreview.finalCustomerPrice)}</li>)}</ul>
+                    <p>Manufacturer: {form.manufacturerName || "Not set"} · Packer: {form.packerName || "Not set"} · Origin: {form.countryOfOrigin || "Not set"}</p>
                     <div className="mt-4 grid gap-3 text-sm font-semibold text-slate-700 md:grid-cols-2">
                       {[
                         "Front image is clean and correct",
                         "Category and subcategory are correct",
-                        "Variant stock and SKU rows are added",
+                        "Sellable stock and SKU rows are added",
                         "Customer price, GST and packaging are checked",
                         "Warranty and return policy are correct",
                         "Manufacturer/packer details are filled where needed",
@@ -3103,7 +3152,7 @@ export default function ProductUploadPage() {
                           Back to Size / Specs
                         </button>
                         <button type="button" onClick={goToFinal} className="rounded-xl bg-[#4b2bbf] px-6 py-3 text-sm font-black text-white">
-                          Continue to Pricing & Submit
+                          Continue to Final QC
                         </button>
                       </>
                     )}

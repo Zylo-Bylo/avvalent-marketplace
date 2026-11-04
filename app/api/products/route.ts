@@ -66,6 +66,7 @@ export async function GET(request: NextRequest) {
     const productTypeId = searchParams.get('productTypeId');
     const vendorId = searchParams.get('vendorId');
     const search = searchParams.get('search');
+    const exactSku = searchParams.get('sku')?.trim();
     const brand = searchParams.get('brand');
     const minPrice = searchParams.get('minPrice');
     const maxPrice = searchParams.get('maxPrice');
@@ -127,9 +128,19 @@ export async function GET(request: NextRequest) {
       where.vendorId = vendorId;
     }
 
+    if (exactSku) {
+      andFilters.push({ OR: [
+        { sku: textEquals(exactSku) },
+        { variants: { some: { sku: textEquals(exactSku) } } },
+      ] });
+    }
+
     if (search) {
       andFilters.push({
         OR: [
+          {
+            variants: { some: { sku: textEquals(search) } },
+          },
           {
             name: {
               ...textContains(search),
@@ -210,6 +221,7 @@ export async function GET(request: NextRequest) {
       'productTypeId',
       'vendorId',
       'search',
+      'sku',
       'brand',
       'minPrice',
       'maxPrice',
@@ -278,6 +290,8 @@ export async function GET(request: NextRequest) {
     const productSelect = {
       id: true,
       name: true,
+      sku: true,
+      ...(includeOutOfStock ? { variants: { select: { sku: true } } } : {}),
       slug: true,
       price: true,
       mrp: true,
@@ -337,14 +351,14 @@ export async function GET(request: NextRequest) {
       hasMore: offset + limit < total,
     }, {
       headers: {
-        'Cache-Control': search || includeOutOfStock || offerOnly || bulkOnly
+        'Cache-Control': exactSku || search || includeOutOfStock || offerOnly || bulkOnly
           ? 'public, s-maxage=30, stale-while-revalidate=120'
           : 'public, s-maxage=120, stale-while-revalidate=300',
       },
     });
   } catch (error) {
     console.error('Products fetch error:', error);
-    if (shouldUseFallbackCatalog(error)) {
+    if (!new URL(request.url).searchParams.has("sku") && shouldUseFallbackCatalog(error)) {
       const { searchParams } = new URL(request.url);
       return NextResponse.json(getFallbackProducts(searchParams));
     }

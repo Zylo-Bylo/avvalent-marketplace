@@ -332,6 +332,7 @@ model ProductVariant {
   sizeLabel         String?
   numericSize       String?
   color             String?
+  barcode           String?
   sku               String?  @unique
   stockQuantity     Int      @default(0)
   price             Float?

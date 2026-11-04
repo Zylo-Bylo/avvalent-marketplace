@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useEffect, useMemo, useState } from "react";
+import { Fragment, useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import Navbar from "@/components/navbar/Navbar";
 import {
@@ -26,6 +26,7 @@ type Product = {
   name: string;
   description: string;
   sku?: string | null;
+  variants?: { sku: string | null }[];
   price: number;
   mrp?: number | null;
   vendorPrice?: number | null;
@@ -117,6 +118,7 @@ export default function AdminProductsPage() {
   const [editingId, setEditingId] = useState("");
   const [form, setForm] = useState<ProductForm | null>(null);
   const [search, setSearch] = useState("");
+  const [exactSkuSearch, setExactSkuSearch] = useState(false);
   const [categoryId, setCategoryId] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -142,53 +144,32 @@ export default function AdminProductsPage() {
       })
     : null;
 
-  const filteredProducts = useMemo(
-    () =>
-      products.filter((product) => {
-        const text = `${product.name} ${product.sku || ""} ${
-          product.vendor?.storeName || ""
-        }`.toLowerCase();
-        const matchesSearch = text.includes(search.toLowerCase());
-        const matchesCategory = !categoryId || product.categoryId === categoryId;
-
-        return matchesSearch && matchesCategory;
-      }),
-    [categoryId, products, search]
-  );
-
-  async function loadProducts() {
-    setMessage("");
-
-    const [productsResponse, categoriesResponse] = await Promise.all([
-      fetch("/api/products?limit=200&includeOutOfStock=true", {
-        cache: "no-store",
-      }),
-      fetch("/api/categories", { cache: "no-store" }),
-    ]);
-
-    const productsData = await productsResponse.json();
-    const categoriesData = await categoriesResponse.json();
-
-    if (productsResponse.ok) {
-      setProducts(productsData.products || []);
-    } else {
-      setMessage(productsData.error || "Could not load products.");
-    }
-
-    if (categoriesResponse.ok) {
-      setCategories(categoriesData.categories || []);
-    }
-  }
+  const filteredProducts = products;
+  const loadProducts = useCallback(async (signal?: AbortSignal) => {
+    const query = new URLSearchParams({ limit: "48", includeOutOfStock: "true" });
+    if (search.trim()) query.set(exactSkuSearch ? "sku" : "search", search.trim());
+    if (categoryId) query.set("categoryId", categoryId);
+    try {
+      const [productsResponse, categoriesResponse] = await Promise.all([
+        fetch("/api/products?" + query, { cache: "no-store", signal }),
+        fetch("/api/categories", { cache: "no-store", signal }),
+      ]);
+      const productsData = await productsResponse.json();
+      const categoriesData = await categoriesResponse.json();
+      if (signal?.aborted) return;
+      setProducts(productsResponse.ok ? productsData.products || [] : []);
+      if (!productsResponse.ok) setMessage(productsData.error || "Could not load products.");
+      if (categoriesResponse.ok) setCategories(categoriesData.categories || []);
+    } catch {
+      if (!signal?.aborted) setMessage("Could not load products.");
+    } finally { if (!signal?.aborted) setLoading(false); }
+  }, [search, exactSkuSearch, categoryId]);
 
   useEffect(() => {
-    async function loadAdminPage() {
-      await loadProducts();
-      setLoading(false);
-    }
-
-    loadAdminPage();
-  }, []);
-
+    const controller = new AbortController();
+    const timer = setTimeout(() => void loadProducts(controller.signal), 200);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [loadProducts]);
   function startEdit(product: Product) {
     setEditingId(product.id);
     setForm(formFromProduct(product));
@@ -336,6 +317,7 @@ export default function AdminProductsPage() {
 
       <section className="mx-auto max-w-7xl px-4 py-6">
         <div className="mb-5 grid gap-3 bg-white p-4 shadow md:grid-cols-[1fr_260px_auto]">
+          <label className="flex items-center gap-2"><input type="checkbox" checked={exactSkuSearch} onChange={event => setExactSkuSearch(event.target.checked)} /> Exact SKU</label>
           <input
             value={search}
             onChange={(event) => setSearch(event.target.value)}
@@ -355,7 +337,7 @@ export default function AdminProductsPage() {
             ))}
           </select>
           <button
-            onClick={loadProducts}
+            onClick={() => void loadProducts()}
             className="bg-[#17130f] px-5 py-3 text-sm font-semibold text-white"
           >
             Refresh
@@ -408,6 +390,7 @@ export default function AdminProductsPage() {
                           </p>
                           <p className="mt-1 text-xs text-stone-500">
                             SKU: {product.sku || "Not set"}
+                            {!!product.variants?.some(row => row.sku) && <span className="block">Variant SKUs: {product.variants.map(row => row.sku).filter(Boolean).join(", ")}</span>}
                           </p>
                         </td>
                         <td className="px-4 py-4 align-top">

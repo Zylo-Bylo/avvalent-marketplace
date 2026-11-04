@@ -53,9 +53,11 @@ export async function GET(request: NextRequest) {
 
     const { prisma } = await import('@/lib/prisma');
     await ensureVariantSchema();
+    const id = searchParams.get('id');
+    const where = { vendorId: vendor.id, ...(id ? { id } : {}) };
     // Get vendor's products
     const products = await prisma.product.findMany({
-      where: { vendorId: vendor.id },
+      where,
       include: {
         category: true,
         subcategory: true,
@@ -66,7 +68,7 @@ export async function GET(request: NextRequest) {
       skip: offset,
     });
 
-    const total = await prisma.product.count({ where: { vendorId: vendor.id } });
+    const total = await prisma.product.count({ where });
 
     return NextResponse.json({
       products,
