@@ -4,20 +4,7 @@ import {
   getFallbackProducts,
   shouldUseFallbackCatalog,
 } from '@/lib/fallback-catalog';
-import { ensureInventorySchema } from '@/lib/inventory';
-
-let inventorySetupPromise: Promise<void> | null = null;
-
-function ensureInventoryReady() {
-  if (!inventorySetupPromise) {
-    inventorySetupPromise = ensureInventorySchema().catch((error) => {
-      inventorySetupPromise = null;
-      throw error;
-    });
-  }
-
-  return inventorySetupPromise;
-}
+import { isMissingCatalogSchema, catalogMigrationRequired } from '@/lib/catalog-schema';
 
 const categoryAliases: Record<string, string[]> = {
   fashion: ['fashion', 'kurti-saree-lehenga', 'women-western', 'men', 'bags-footwear'],
@@ -79,8 +66,6 @@ export async function GET(request: NextRequest) {
     const requestedLimit = parseInt(searchParams.get('limit') || '24', 10);
     const limit = Math.min(Math.max(Number.isFinite(requestedLimit) ? requestedLimit : 24, 1), 48);
     const offset = Math.max(parseInt(searchParams.get('offset') || '0', 10) || 0, 0);
-
-    await ensureInventoryReady();
 
     const where: Record<string, unknown> = {
       vendor: {
@@ -357,6 +342,7 @@ export async function GET(request: NextRequest) {
       },
     });
   } catch (error) {
+    if (isMissingCatalogSchema(error)) return catalogMigrationRequired();
     console.error('Products fetch error:', error);
     if (!new URL(request.url).searchParams.has("sku") && shouldUseFallbackCatalog(error)) {
       const { searchParams } = new URL(request.url);

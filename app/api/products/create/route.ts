@@ -5,9 +5,10 @@ import {
 } from '@/lib/local-sqlite-auth';
 import { calculateMarketplacePricing } from '@/lib/pricing';
 import { getCommissionPercent } from '@/lib/payouts';
-import { ensureInventorySchema, getStockStatus } from '@/lib/inventory';
+import { getStockStatus } from '@/lib/inventory';
 import { getAuthSession } from '@/lib/session-cookies';
-import { ensureVariantSchema, normalizeVariants } from '@/lib/variants';
+import { normalizeVariants } from '@/lib/variants';
+import { isMissingCatalogSchema, catalogMigrationRequired } from '@/lib/catalog-schema';
 import { validateVendorVariantRows } from '@/lib/category-variant-config';
 
 export async function POST(request: Request) {
@@ -272,9 +273,9 @@ export async function POST(request: Request) {
       ...row,
       sku: String(variants[index]?.sku || '').trim() || row.sku,
     }));
-    await ensureVariantSchema();
-    await ensureInventorySchema();
     const product = await prisma.$transaction(async (tx) => {
+      // Check the explicitly migrated column before issuing any writes.
+      await tx.$queryRaw`SELECT "ProductVariant"."barcode" FROM "ProductVariant" LIMIT 0`;
       const saved = currentProduct
         ? await tx.product.update({ where: { id: currentProduct.id, vendorId: vendor.id }, data: { ...productData, slug: undefined } })
         : await tx.product.create({ data: productData });
@@ -310,6 +311,7 @@ export async function POST(request: Request) {
     });
     return NextResponse.json(product, { status: editing ? 200 : 201 });
   } catch (error) {
+    if (isMissingCatalogSchema(error)) return catalogMigrationRequired();
     console.error('Product creation error:', error);
     const message = error instanceof Error ? error.message : 'Unknown product creation error';
     if (['Variant row does not belong to this product.', 'A variant linked to an order cannot be removed.', 'Stock cannot be below reserved stock.', 'Stock changed while saving. Reopen the product and retry.'].includes(message)) {

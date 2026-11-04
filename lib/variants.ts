@@ -142,7 +142,6 @@ async function ensureVariantSchemaUncached() {
       "numericSize" TEXT,
       "color" TEXT,
       "sku" TEXT UNIQUE,
-      "barcode" TEXT,
       "stockQuantity" INTEGER NOT NULL DEFAULT 0,
       "price" DOUBLE PRECISION,
       "vendorPrice" DOUBLE PRECISION,
@@ -185,13 +184,6 @@ async function ensureVariantSchemaUncached() {
     if (!message.includes('duplicate column') && !message.includes('already exists')) {
       throw error;
     }
-  }
-
-  try {
-    await prisma.$executeRawUnsafe('ALTER TABLE "ProductVariant" ADD COLUMN "barcode" TEXT');
-  } catch (error) {
-    const message = error instanceof Error ? error.message.toLowerCase() : '';
-    if (!message.includes('duplicate column') && !message.includes('already exists')) throw error;
   }
 
   await addOrderItemColumn('variantId', 'TEXT');
@@ -364,11 +356,16 @@ export async function replaceProductVariants(
 }
 
 export async function getVariantsForProducts(productIds: string[]) {
+  if (productIds.length) await ensureVariantSchema();
+  return readVariantsForProducts(productIds);
+}
+
+// SELECT * tolerates an older table without barcode. Callers supply null
+// for that absent field and do not initialize or alter the schema.
+export async function readVariantsForProducts(productIds: string[]) {
   if (productIds.length === 0) {
     return [];
   }
-
-  await ensureVariantSchema();
 
   return prisma.$queryRaw<ProductVariantRow[]>`
     SELECT * FROM "ProductVariant"
