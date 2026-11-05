@@ -2,8 +2,11 @@ import dotenv from 'dotenv';
 import { PrismaClient } from '@prisma/client';
 import { PrismaBetterSqlite3 } from '@prisma/adapter-better-sqlite3';
 import { PrismaPg } from '@prisma/adapter-pg';
+import { isGuardedPreview } from './preview-policy';
+import { assertPreviewDataAccess } from './preview-request';
+import { disabledBuildDatabase, guardPreviewPrisma } from './preview-prisma';
 
-dotenv.config({ path: '.env.local' });
+if (process.env.ZYLO_PREVIEW_BUILD !== '1') dotenv.config({ path: '.env.local' });
 
 const DEFAULT_SQLITE_URL = 'file:./dev.db';
 
@@ -27,8 +30,12 @@ function createPrismaClient() {
   });
 }
 
-export const prisma = global.prisma ?? createPrismaClient();
+export const prisma = process.env.ZYLO_PREVIEW_BUILD === '1'
+  ? disabledBuildDatabase()
+  : isGuardedPreview(process.env)
+    ? guardPreviewPrisma(createPrismaClient(), assertPreviewDataAccess)
+    : global.prisma ?? createPrismaClient();
 
-if (process.env.NODE_ENV !== 'production') {
+if (process.env.NODE_ENV !== 'production' && !isGuardedPreview(process.env) && process.env.ZYLO_PREVIEW_BUILD !== '1') {
   global.prisma = prisma;
 }

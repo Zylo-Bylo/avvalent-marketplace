@@ -1,0 +1,135 @@
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+
+type Environment = Record<string, string | undefined>;
+export const PREVIEW_POLICY = 'zylo-preview-guard-v1';
+export const STAGING_REFERENCE = 'tltcnxuhrqweyxpxjdtd';
+const PRODUCTION_REFERENCE = 'uvembydjrayvnrooyywl';
+const TEAM = 'team_u65NXxpRF4RdmU2jgzLMTlnm';
+const PROJECT = 'prj_KYyr0ldIdiNLThhyCVq1jDAQRfxY';
+const ATTESTATION_PATH = '/api/internal/preview-binding';
+export { ATTESTATION_PATH };
+
+export function isGuardedPreview(env: Environment) {
+  return env.VERCEL_ENV === 'preview' || env.ZYLO_PREVIEW_GUARD === '1' ||
+    (env.VERCEL === '1' && env.VERCEL_ENV !== 'production');
+}
+
+function requireValue(ok: unknown) {
+  if (!ok) throw new Error('PREVIEW_BINDING_UNVERIFIED');
+}
+
+function projectClaim(key: string | undefined, role: string) {
+  requireValue(key && key.length <= 8192);
+  const parts = key!.split('.');
+  requireValue(parts.length === 3);
+  const claims = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+  requireValue(claims.ref === STAGING_REFERENCE && claims.role === role);
+  requireValue(!JSON.stringify(claims).includes(PRODUCTION_REFERENCE));
+  // This is a configuration claim check, NOT verification of a JWT signature.
+  return { project: STAGING_REFERENCE, role, signatureVerified: false };
+}
+
+function databaseIdentity(value: string | undefined) {
+  requireValue(value && !value.toLowerCase().includes(PRODUCTION_REFERENCE));
+  const url = new URL(value!);
+  requireValue(['postgres:', 'postgresql:'].includes(url.protocol));
+  const username = decodeURIComponent(url.username);
+  requireValue(!decodeURIComponent(value!).toLowerCase().includes(PRODUCTION_REFERENCE));
+  requireValue(url.password && url.pathname === '/postgres' && !url.hash);
+  const port = url.port || '5432';
+  const direct = url.hostname === `db.${STAGING_REFERENCE}.supabase.co` && port === '5432' && username === 'postgres';
+  const pooled = url.hostname === 'aws-1-ap-south-1.pooler.supabase.com' && ['5432', '6543'].includes(port) &&
+    new RegExp(`^[a-z_][a-z0-9_]*\\.${STAGING_REFERENCE}$`).test(username);
+  requireValue(direct || pooled);
+  const parameters = new Set<string>();
+  for (const [key] of url.searchParams) {
+    requireValue(!parameters.has(key) && ['sslmode', 'sslrootcert', 'connection_limit', 'pool_timeout', 'pgbouncer'].includes(key));
+    parameters.add(key);
+  }
+  requireValue(url.searchParams.get('sslmode') === 'verify-full');
+  return { host: url.hostname, port: Number(port), database: 'postgres', username, project: STAGING_REFERENCE, tlsRequested: 'verify-full' };
+}
+
+function supabaseIdentity(value: string | undefined) {
+  const url = new URL(value || 'invalid');
+  requireValue(url.protocol === 'https:' && url.hostname === `${STAGING_REFERENCE}.supabase.co` &&
+    !url.username && !url.password && !url.port && url.pathname === '/' && !url.search && !url.hash);
+  return { host: url.hostname, project: STAGING_REFERENCE };
+}
+
+export function runtimeBinding(env: Environment) {
+  requireValue(env.VERCEL_ENV === 'preview' && env.ZYLO_PREVIEW_GUARD === '1');
+  requireValue(env.NODE_TLS_REJECT_UNAUTHORIZED !== '0' && !env.SSLKEYLOGFILE);
+  requireValue(env.ZYLO_PREVIEW_TEAM_ID === TEAM && env.VERCEL_PROJECT_ID === PROJECT);
+  requireValue(/^dpl_[A-Za-z0-9]+$/.test(env.VERCEL_DEPLOYMENT_ID || ''));
+  requireValue(/^[a-f0-9]{40}$/.test(env.ZYLO_PREVIEW_SOURCE_COMMIT || ''));
+  requireValue(/^[a-z0-9-]+\.vercel\.app$/.test(env.VERCEL_URL || ''));
+  for (const [key, value] of Object.entries(env)) {
+    if (/DATABASE|SUPABASE|POSTGRES/.test(key) && value) {
+      requireValue(!value.toLowerCase().includes(PRODUCTION_REFERENCE));
+      if (/URL|URI/.test(key)) requireValue(['DATABASE_URL', 'DIRECT_DATABASE_URL', 'SUPABASE_URL', 'NEXT_PUBLIC_SUPABASE_URL'].includes(key));
+    }
+  }
+  const identity = {
+    database: databaseIdentity(env.DATABASE_URL),
+    directDatabase: databaseIdentity(env.DIRECT_DATABASE_URL),
+    supabase: supabaseIdentity(env.SUPABASE_URL),
+    nextPublicSupabase: supabaseIdentity(env.NEXT_PUBLIC_SUPABASE_URL),
+    serviceRoleClaim: projectClaim(env.SUPABASE_SERVICE_ROLE_KEY, 'service_role'),
+    anonymousClaim: projectClaim(env.NEXT_PUBLIC_SUPABASE_ANON_KEY, 'anon'),
+  };
+  const evidence = {
+    policy: PREVIEW_POLICY, deploymentId: env.VERCEL_DEPLOYMENT_ID!, sourceCommit: env.ZYLO_PREVIEW_SOURCE_COMMIT!,
+    team: TEAM, project: PROJECT, environment: 'preview', hostname: env.VERCEL_URL!, identity,
+    verdict: 'STAGING_MATCH', productionExclusion: 'PRODUCTION_EXCLUDED', credentialAuthentication: 'NOT_TESTED',
+  };
+  // Only non-secret identities are fingerprinted. Never hash passwords/tokens.
+  return { ...evidence, fingerprint: createHash('sha256').update(JSON.stringify(evidence)).digest('hex') };
+}
+
+function signingKey(env: Environment) {
+  requireValue(/^[a-f0-9]{64}$/.test(env.ZYLO_PREVIEW_ATTESTATION_KEY || ''));
+  return env.ZYLO_PREVIEW_ATTESTATION_KEY!;
+}
+
+export function attestationAuthorized(authorization: string | null, env: Environment) {
+  try {
+    const supplied = Buffer.from(authorization || '');
+    const expected = Buffer.from(`Bearer ${signingKey(env)}`);
+    return supplied.length === expected.length && timingSafeEqual(supplied, expected);
+  } catch { return false; }
+}
+
+export type Admission = { policy: string; deploymentId: string; fingerprint: string; expiresAt: number };
+
+// Host-only review tool primitive. There is deliberately NO HTTP ticket issuer.
+// A later owner-authorized operator must compare provider ID/source/protection
+// with the authenticated attestation before calling this function.
+export function signAdmission(claims: Admission, key: string) {
+  requireValue(/^[a-f0-9]{64}$/.test(key));
+  const body = Buffer.from(JSON.stringify(claims)).toString('base64url');
+  return `${body}.${createHmac('sha256', key).update(body).digest('base64url')}`;
+}
+
+export function admittedRequest(ticket: string | null, env: Environment, now = Date.now()) {
+  try {
+    if (!ticket || ticket.length > 2048) return false;
+    const binding = runtimeBinding(env), [body, signature, extra] = ticket.split('.');
+    if (!body || !signature || extra !== undefined) return false;
+    const expected = createHmac('sha256', signingKey(env)).update(body).digest();
+    const provided = Buffer.from(signature, 'base64url');
+    if (provided.length !== expected.length || !timingSafeEqual(provided, expected)) return false;
+    const claims: Admission = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
+    return claims.policy === PREVIEW_POLICY && claims.deploymentId === binding.deploymentId &&
+      claims.fingerprint === binding.fingerprint && Number.isSafeInteger(claims.expiresAt) &&
+      claims.expiresAt > now && claims.expiresAt <= now + 15 * 60 * 1000;
+  } catch { return false; }
+}
+
+export function previewDecision(pathname: string, method: string, hostname: string,
+  authorization: string | null, ticket: string | null, env: Environment) {
+  if (!isGuardedPreview(env)) return 'PASS';
+  if (hostname !== env.VERCEL_URL) return 'BLOCK'; // aliases/custom hosts stay closed
+  if (pathname === ATTESTATION_PATH && method === 'GET') return attestationAuthorized(authorization, env) ? 'ATTEST' : 'BLOCK';
+  return admittedRequest(ticket, env) ? 'PASS' : 'BLOCK';
+}
