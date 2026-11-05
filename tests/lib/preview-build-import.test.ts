@@ -14,3 +14,15 @@ it('build imports instantiate no database adapter/client and no browser provider
   expect(() => supabase.auth).toThrow('PREVIEW_BROWSER_PROVIDER_DISABLED');
   expect(mocks.provider).not.toHaveBeenCalled();
 });
+it('invalid Preview binding does not instantiate a database client or fall back to SQLite', async () => {
+  vi.resetModules();vi.stubEnv('ZYLO_PREVIEW_BUILD', '0');vi.stubEnv('VERCEL_ENV', 'preview');
+  vi.stubEnv('ZYLO_PREVIEW_TEAM_ID', 'invalid-synthetic-team');
+  const { prisma } = await import('../../lib/prisma');
+  expect(() => prisma.product).toThrow('PREVIEW_BINDING_UNVERIFIED');
+  expect(mocks.prisma).not.toHaveBeenCalled();expect(mocks.adapter).not.toHaveBeenCalled();
+});
+it('the artifact quarantine marker remains effective without runtime platform markers', async () => {
+  vi.resetModules();vi.stubEnv('NEXT_PUBLIC_ZYLO_PREVIEW_GUARD', '1');
+  const { isGuardedPreview } = await import('../../lib/preview-policy');
+  expect(isGuardedPreview({})).toBe(true);
+});

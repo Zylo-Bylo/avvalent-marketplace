@@ -1,8 +1,8 @@
 import type { PrismaClient } from '@prisma/client';
 
-export function disabledBuildDatabase(): PrismaClient {
+export function disabledBuildDatabase(reason = 'PREVIEW_BUILD_DATA_ACCESS_DISABLED'): PrismaClient {
   return new Proxy({} as PrismaClient, {
-    get() { throw new Error('PREVIEW_BUILD_DATA_ACCESS_DISABLED'); },
+    get() { throw new Error(reason); },
   });
 }
 

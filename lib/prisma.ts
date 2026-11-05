@@ -2,7 +2,7 @@ import dotenv from 'dotenv';
 import { PrismaClient } from '@prisma/client';
 import { PrismaBetterSqlite3 } from '@prisma/adapter-better-sqlite3';
 import { PrismaPg } from '@prisma/adapter-pg';
-import { isGuardedPreview } from './preview-policy';
+import { isGuardedPreview, runtimeBinding } from './preview-policy';
 import { assertPreviewDataAccess } from './preview-request';
 import { disabledBuildDatabase, guardPreviewPrisma } from './preview-prisma';
 
@@ -30,10 +30,16 @@ function createPrismaClient() {
   });
 }
 
+function createPreviewClient() {
+  try { runtimeBinding(process.env); }
+  catch { return disabledBuildDatabase('PREVIEW_BINDING_UNVERIFIED'); }
+  return guardPreviewPrisma(createPrismaClient(), assertPreviewDataAccess);
+}
+
 export const prisma = process.env.ZYLO_PREVIEW_BUILD === '1'
   ? disabledBuildDatabase()
   : isGuardedPreview(process.env)
-    ? guardPreviewPrisma(createPrismaClient(), assertPreviewDataAccess)
+    ? createPreviewClient()
     : global.prisma ?? createPrismaClient();
 
 if (process.env.NODE_ENV !== 'production' && !isGuardedPreview(process.env) && process.env.ZYLO_PREVIEW_BUILD !== '1') {

@@ -92,6 +92,7 @@ describe('default-closed route admission', () => {
   });
   it('missing platform environment fails closed; Production/local behavior is preserved', () => {
     expect(isGuardedPreview({ VERCEL: '1' })).toBe(true);
+    expect(isGuardedPreview({ NEXT_PUBLIC_ZYLO_PREVIEW_GUARD: '1' })).toBe(true);
     expect(previewDecision('/', 'GET', hostname, null, null, { VERCEL: '1' })).toBe('BLOCK');
     expect(previewDecision('/', 'GET', 'zylo-buylo.com', null, null, { VERCEL: '1', VERCEL_ENV: 'production' })).toBe('PASS');
     expect(previewDecision('/', 'GET', 'localhost', null, null, {})).toBe('PASS');
@@ -157,17 +158,21 @@ describe('background/build data-access barrier', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
   it('valid HTTP admission passes, but build mode still denies it', async () => {
-    installEnv();incomingHeaders.mockResolvedValue(new Headers({ 'x-zylo-preview-admission': ticket() }));
+    installEnv();incomingHeaders.mockResolvedValue(new Headers({ host: hostname, 'x-zylo-preview-admission': ticket() }));
     await expect(assertPreviewDataAccess()).resolves.toBeUndefined();
     vi.stubEnv('ZYLO_PREVIEW_BUILD', '1');await expect(assertPreviewDataAccess()).rejects.toThrow('BUILD_DATA_ACCESS_DISABLED');
   });
   it('admitted provider fetch pins Staging origin and rejects redirects', async () => {
-    installEnv();incomingHeaders.mockResolvedValue(new Headers({ 'x-zylo-preview-admission': ticket() }));
+    installEnv();incomingHeaders.mockResolvedValue(new Headers({ host: hostname, 'x-zylo-preview-admission': ticket() }));
     await expect(guardedProviderFetch(`https://${production}.supabase.co/storage/v1`)).rejects.toThrow('DESTINATION_BLOCKED');
     expect(fetch).not.toHaveBeenCalled();
     vi.mocked(fetch).mockResolvedValue(new Response('{}'));
     await guardedProviderFetch(`https://${staging}.supabase.co/storage/v1`, { redirect: 'follow' });
     expect(fetch).toHaveBeenCalledWith(`https://${staging}.supabase.co/storage/v1`, { redirect: 'error' });
+  });
+  it('a valid ticket cannot bypass the independent data barrier on an alias host', async () => {
+    installEnv();incomingHeaders.mockResolvedValue(new Headers({ host: 'alias.vercel.app', 'x-zylo-preview-admission': ticket() }));
+    await expect(assertPreviewDataAccess()).rejects.toThrow('QUARANTINED');expect(fetch).not.toHaveBeenCalled();
   });
   it('Prisma blocks model/raw query callbacks, connect and transactions before driver invocation', async () => {
     const query = vi.fn(), connect = vi.fn(), transaction = vi.fn();let extension: { query: { $allOperations: (input: { args: object; query: typeof query }) => Promise<unknown> } };

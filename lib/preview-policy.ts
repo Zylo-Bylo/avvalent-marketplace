@@ -8,9 +8,12 @@ const TEAM = 'team_u65NXxpRF4RdmU2jgzLMTlnm';
 const PROJECT = 'prj_KYyr0ldIdiNLThhyCVq1jDAQRfxY';
 const ATTESTATION_PATH = '/api/internal/preview-binding';
 export { ATTESTATION_PATH };
+// Next inlines this public build flag into the immutable Preview artifact.
+// Runtime environment omission must not turn that artifact into an open app.
+const buildPinnedQuarantine = process.env.NEXT_PUBLIC_ZYLO_PREVIEW_GUARD === '1';
 
 export function isGuardedPreview(env: Environment) {
-  return env.VERCEL_ENV === 'preview' || env.ZYLO_PREVIEW_GUARD === '1' ||
+  return buildPinnedQuarantine || env.NEXT_PUBLIC_ZYLO_PREVIEW_GUARD === '1' || env.VERCEL_ENV === 'preview' || env.ZYLO_PREVIEW_GUARD === '1' ||
     (env.VERCEL === '1' && env.VERCEL_ENV !== 'production');
 }
 

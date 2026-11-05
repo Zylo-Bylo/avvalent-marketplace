@@ -6,7 +6,9 @@ export async function assertPreviewDataAccess() {
   if (!isGuardedPreview(process.env)) return;
   try {
     const incoming = await headers();
-    if (admittedRequest(incoming.get('x-zylo-preview-admission'), process.env)) return;
+    if (incoming.get('host') === process.env.VERCEL_URL &&
+      (!incoming.get('x-forwarded-host') || incoming.get('x-forwarded-host') === process.env.VERCEL_URL) &&
+      admittedRequest(incoming.get('x-zylo-preview-admission'), process.env)) return;
   } catch { /* no HTTP context, including a background job: deny */ }
   throw new Error('PREVIEW_DATA_ACCESS_QUARANTINED');
 }
