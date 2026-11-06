@@ -5,6 +5,8 @@ import {
   shouldUseFallbackCatalog,
 } from '@/lib/fallback-catalog';
 import { ensureCategoryAtelierSchema } from '@/lib/category-atelier-schema';
+import { isGuardedPreview } from '@/lib/preview-policy';
+import { assertPreviewDataAccess } from '@/lib/preview-request';
 
 type CachedCategory = {
   id: string;
@@ -78,7 +80,8 @@ function slugify(value: string) {
 
 export async function GET() {
   try {
-    await ensureCategoryAtelierSchema();
+    if (isGuardedPreview(process.env)) await assertPreviewDataAccess();
+    else await ensureCategoryAtelierSchema();
 
     const categories = await prisma.category.findMany({
       where: {

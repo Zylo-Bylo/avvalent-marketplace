@@ -7,7 +7,8 @@ const loginWrite = new AsyncLocalStorage<{ userId: string; active: boolean; cons
 export async function withPreviewLoginSecurityWrite<T>(userId: string, action: () => Promise<T>): Promise<T> {
   if (typeof userId !== 'string' || !userId || userId.length > 128) throw Error('PREVIEW_LOGIN_WRITE_BLOCKED');
   const grant = { userId, active: true, consumed: false };
-  try { return await loginWrite.run(grant, action); }
+  // PrismaPromise is lazy: assimilate it while this scope is still active.
+  try { return await loginWrite.run(grant, async () => await action()); }
   finally { grant.active = false; }
 }
 

@@ -1,6 +1,8 @@
 import { randomUUID } from 'crypto';
 import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
+import { isGuardedPreview } from '@/lib/preview-policy';
+import { assertPreviewDataAccess } from '@/lib/preview-request';
 
 export type ProductVariantInput = {
   id?: string;
@@ -365,6 +367,14 @@ export async function getVariantsForProducts(productIds: string[]) {
 export async function readVariantsForProducts(productIds: string[]) {
   if (productIds.length === 0) {
     return [];
+  }
+
+  if (isGuardedPreview(process.env)) {
+    await assertPreviewDataAccess();
+    return prisma.productVariant.findMany({
+      where: { productId: { in: productIds } },
+      orderBy: [{ numericSize: 'asc' }, { sizeLabel: 'asc' }, { color: 'asc' }],
+    });
   }
 
   return prisma.$queryRaw<ProductVariantRow[]>`
