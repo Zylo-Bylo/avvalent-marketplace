@@ -39,8 +39,10 @@ function opaqueKeyProof(env: Environment) {
     requireValue(claims.project === STAGING_REFERENCE && claims.team === TEAM && claims.appProject === PROJECT &&
       claims.sourceCommit === env.ZYLO_PREVIEW_SOURCE_COMMIT && claims.method === 'STAGING_AUTH_SETTINGS_200' &&
       Number.isSafeInteger(claims.expiresAt) && claims.expiresAt > Date.now() && claims.expiresAt <= Date.now() + 7 * 24 * 60 * 60 * 1000);
-    const expected = createHmac('sha256', signingKey(env)).update(body).update('\0').update(env.SUPABASE_SERVICE_ROLE_KEY || '')
-      .update('\0').update(env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '').digest();
+    const proof = createHmac('sha256', signingKey(env)).update(body).update('\0').update(env.SUPABASE_SERVICE_ROLE_KEY || '')
+      .update('\0').update(env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '');
+    if (claims.browserLoginApproved === true) proof.update('\0').update(env.JWT_SECRET || '');
+    const expected = proof.digest();
     const supplied = Buffer.from(signature, 'base64url');
     requireValue(expected.length === supplied.length && timingSafeEqual(expected, supplied));
     return true;
@@ -63,7 +65,7 @@ export function ownerApprovedBrowserLogin(env: Environment) {
   try {
     if (!ownerApprovedBrowserView(env)) return false;
     const claims = JSON.parse(Buffer.from(env.ZYLO_PREVIEW_KEY_BINDING_PROOF!.split('.')[0], 'base64url').toString('utf8'));
-    return claims.browserLoginApproved === true && Array.isArray(claims.loginEmails) &&
+    return claims.browserLoginApproved === true && /^[a-f0-9]{64}$/.test(env.JWT_SECRET || '') && Array.isArray(claims.loginEmails) &&
       claims.loginEmails.length > 0 && claims.loginEmails.length <= 10 &&
       claims.loginEmails.every((email: unknown) => typeof email === 'string' && email.length <= 254 &&
         /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) && email === email.toLowerCase());
