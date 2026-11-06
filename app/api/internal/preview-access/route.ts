@@ -17,8 +17,10 @@ export async function GET(request: NextRequest) {
     const binding = runtimeBinding(process.env);
     const ticket = signAdmission({ policy: binding.policy, deploymentId: binding.deploymentId,
       fingerprint: binding.fingerprint, expiresAt: Date.now() + 14 * 60000, access: 'read-only' }, process.env.ZYLO_PREVIEW_ATTESTATION_KEY!);
-    const response = NextResponse.redirect(new URL('/products', request.url), 303);
-    for (const [name,value] of Object.entries(headers)) response.headers.set(name,value);
+    // Commit a same-origin page before navigation, so Strict cookies also work after Vercel SSO redirects.
+    const nonce = randomBytes(16).toString('hex');
+    const response = new NextResponse(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Opening protected Preview</title><body data-preview-mode="read-only"><main><p>Opening your verified preview…</p><a href="/products">Continue to Preview</a></main><script nonce="${nonce}">location.replace('/products');</script></body></html>`,
+      { headers: { ...headers, 'Content-Type':'text/html; charset=utf-8', 'Content-Security-Policy':`default-src 'none'; script-src 'nonce-${nonce}'; base-uri 'none'; frame-ancestors 'none'` } });
     response.cookies.set(PREVIEW_COOKIE,ticket,{httpOnly:true,secure:true,sameSite:'strict',path:'/',maxAge:840});
     return response;
   }

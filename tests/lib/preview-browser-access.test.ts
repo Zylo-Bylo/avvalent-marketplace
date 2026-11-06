@@ -72,7 +72,7 @@ describe('protected read-only browser access',()=>{
   for(const [name,value] of Object.entries({...e,ZYLO_PREVIEW_KEY_BINDING_PROOF:proof}))vi.stubEnv(name,value);
   expect(proxy(new NextRequest(`https://${host}/products`)).headers.get('location')).toBe(`https://${host}/api/internal/preview-access`);
   const response=await GET(new NextRequest(`https://${host}/api/internal/preview-access`));
-  expect(response.status).toBe(303);expect(response.headers.get('location')).toBe(`https://${host}/products`);
+  expect(response.status).toBe(200);expect(await response.text()).toContain("location.replace('/products')");
   const cookie=response.headers.get('set-cookie')!;expect(cookie).toContain('Max-Age=840');expect(cookie).toContain('HttpOnly');expect(cookie).toContain('Secure');
   expect(proxy(new NextRequest(`https://${host}/api/products`,{method:'POST',headers:{cookie:cookie.split(';')[0]}})).status).toBe(503);
   expect(proxy(new NextRequest(`https://${host}/api/products`,{method:'POST',headers:{'x-zylo-preview-admission':cookie.split(';')[0].split('=')[1]}})).status).toBe(503);
