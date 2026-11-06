@@ -1,5 +1,5 @@
 import { headers } from 'next/headers';
-import { admittedRequest, isGuardedPreview, STAGING_REFERENCE } from './preview-policy';
+import { admittedRequest, admissionFromHeaders, isGuardedPreview, STAGING_REFERENCE } from './preview-policy';
 
 export async function assertPreviewDataAccess() {
   if (process.env.ZYLO_PREVIEW_BUILD === '1') throw new Error('PREVIEW_BUILD_DATA_ACCESS_DISABLED');
@@ -8,7 +8,7 @@ export async function assertPreviewDataAccess() {
     const incoming = await headers();
     if (incoming.get('host') === process.env.VERCEL_URL &&
       (!incoming.get('x-forwarded-host') || incoming.get('x-forwarded-host') === process.env.VERCEL_URL) &&
-      admittedRequest(incoming.get('x-zylo-preview-admission'), process.env)) return;
+      admittedRequest(admissionFromHeaders(incoming), process.env)) return;
   } catch { /* no HTTP context, including a background job: deny */ }
   throw new Error('PREVIEW_DATA_ACCESS_QUARANTINED');
 }

@@ -8,6 +8,16 @@ const TEAM = 'team_u65NXxpRF4RdmU2jgzLMTlnm';
 const PROJECT = 'prj_KYyr0ldIdiNLThhyCVq1jDAQRfxY';
 const ATTESTATION_PATH = '/api/internal/preview-binding';
 export { ATTESTATION_PATH };
+export const PREVIEW_ACCESS_PATH = '/api/internal/preview-access';
+export const PREVIEW_COOKIE = '__Host-zylo-preview-admission';
+export function admissionFromHeaders(incoming: { get(name: string): string | null }) {
+  const explicit = incoming.get('x-zylo-preview-admission');
+  if (explicit !== null) return explicit;
+  const matches = (incoming.get('cookie') || '').split(';').map(x => x.trim()).filter(x => x.startsWith(PREVIEW_COOKIE + '='));
+  if (matches.length !== 1) return null;
+  const ticket = matches[0].slice(PREVIEW_COOKIE.length + 1);
+  return /^[A-Za-z0-9_.-]{1,2048}$/.test(ticket) ? ticket : null;
+}
 // Next inlines this public build flag into the immutable Preview artifact.
 // Runtime environment omission must not turn that artifact into an open app.
 const buildPinnedQuarantine = process.env.NEXT_PUBLIC_ZYLO_PREVIEW_GUARD === '1';
@@ -90,6 +100,32 @@ export function runtimeBinding(env: Environment) {
   return { ...evidence, fingerprint: createHash('sha256').update(JSON.stringify(evidence)).digest('hex') };
 }
 
+// Config-only diagnostics: use the same validators; return statuses, never values or exceptions.
+export function runtimeFieldStatus(env: Environment) {
+  const checks: Record<string, (value: string | undefined) => unknown> = {
+    VERCEL_ENV: v => requireValue(v === 'preview'), ZYLO_PREVIEW_GUARD: v => requireValue(v === '1'),
+    ZYLO_PREVIEW_TEAM_ID: v => requireValue(v === TEAM), VERCEL_PROJECT_ID: v => requireValue(v === PROJECT),
+    VERCEL_DEPLOYMENT_ID: v => requireValue(/^dpl_[A-Za-z0-9]+$/.test(v || '')),
+    ZYLO_PREVIEW_SOURCE_COMMIT: v => requireValue(/^[a-f0-9]{40}$/.test(v || '')),
+    VERCEL_URL: v => requireValue(/^[a-z0-9-]+\.vercel\.app$/.test(v || '')),
+    ZYLO_PREVIEW_ATTESTATION_KEY: v => requireValue(/^[a-f0-9]{64}$/.test(v || '')),
+    DATABASE_URL: databaseIdentity, DIRECT_DATABASE_URL: databaseIdentity,
+    SUPABASE_URL: supabaseIdentity, NEXT_PUBLIC_SUPABASE_URL: supabaseIdentity,
+    SUPABASE_SERVICE_ROLE_KEY: v => projectClaim(v, 'service_role'), NEXT_PUBLIC_SUPABASE_ANON_KEY: v => projectClaim(v, 'anon'),
+  };
+  const fields = Object.fromEntries(Object.entries(checks).map(([name, test]) => {
+    const present = typeof env[name] === 'string' && env[name]!.length > 0;
+    let valid = false; try { test(env[name]); valid = true; } catch { /* fixed status only */ }
+    const syntaxOnly = ['VERCEL_DEPLOYMENT_ID','ZYLO_PREVIEW_SOURCE_COMMIT','VERCEL_URL','ZYLO_PREVIEW_ATTESTATION_KEY'].includes(name);
+    return [name, { present, missing: !present, valid, expectedTargetMatch: syntaxOnly ? null : valid }];
+  }));
+  const alternateURLNames = Object.keys(env).filter(k => /DATABASE|SUPABASE|POSTGRES/.test(k) && /URL|URI/.test(k) && env[k] && !['DATABASE_URL','DIRECT_DATABASE_URL','SUPABASE_URL','NEXT_PUBLIC_SUPABASE_URL'].includes(k));
+  const tlsOverridesAbsent = env.NODE_TLS_REJECT_UNAUTHORIZED !== '0' && !env.SSLKEYLOGFILE;
+  let allChecksPassed = false; try { runtimeBinding(env); allChecksPassed = true; } catch { /* closed */ }
+  return { fields, alternateURLNames, tlsOverridesAbsent, allChecksPassed,
+    productionExclusion: allChecksPassed ? 'PRODUCTION_EXCLUDED' : 'UNVERIFIED' };
+}
+
 function signingKey(env: Environment) {
   requireValue(/^[a-f0-9]{64}$/.test(env.ZYLO_PREVIEW_ATTESTATION_KEY || ''));
   return env.ZYLO_PREVIEW_ATTESTATION_KEY!;
@@ -133,6 +169,7 @@ export function previewDecision(pathname: string, method: string, hostname: stri
   authorization: string | null, ticket: string | null, env: Environment) {
   if (!isGuardedPreview(env)) return 'PASS';
   if (hostname !== env.VERCEL_URL) return 'BLOCK'; // aliases/custom hosts stay closed
+  if (pathname === PREVIEW_ACCESS_PATH && ['GET', 'POST'].includes(method)) return 'BOOTSTRAP';
   if (pathname === ATTESTATION_PATH && method === 'GET') return attestationAuthorized(authorization, env) ? 'ATTEST' : 'BLOCK';
   return admittedRequest(ticket, env) ? 'PASS' : 'BLOCK';
 }

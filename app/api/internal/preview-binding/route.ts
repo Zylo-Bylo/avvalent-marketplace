@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { attestationAuthorized, isGuardedPreview, runtimeBinding } from '@/lib/preview-policy';
+import { attestationAuthorized, isGuardedPreview, runtimeBinding, runtimeFieldStatus } from '@/lib/preview-policy';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -13,6 +13,6 @@ export async function GET(request: NextRequest) {
   try {
     return NextResponse.json(runtimeBinding(process.env), { headers });
   } catch {
-    return NextResponse.json({ verdict: 'UNKNOWN', productionExclusion: 'UNVERIFIED' }, { status: 503, headers });
+    return NextResponse.json({ verdict: 'UNKNOWN', productionExclusion: 'UNVERIFIED', diagnostics: runtimeFieldStatus(process.env) }, { status: 503, headers });
   }
 }
