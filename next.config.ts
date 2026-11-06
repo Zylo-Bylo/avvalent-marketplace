@@ -2,6 +2,7 @@ import type { NextConfig } from "next";
 import { join } from "path";
 
 const nextConfig: NextConfig = {
+  outputFileTracingIncludes: { '/*': ['./certificates/supabase-root-2021.crt'] },
   compress: true,
   poweredByHeader: false,
   images: {

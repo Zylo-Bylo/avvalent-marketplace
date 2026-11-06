@@ -5,6 +5,7 @@ import { PrismaPg } from '@prisma/adapter-pg';
 import { isGuardedPreview, runtimeBinding } from './preview-policy';
 import { assertPreviewDataAccess } from './preview-request';
 import { disabledBuildDatabase, guardPreviewPrisma } from './preview-prisma';
+import { previewPostgresOptions } from './preview-postgres';
 
 if (process.env.ZYLO_PREVIEW_BUILD !== '1') dotenv.config({ path: '.env.local' });
 
@@ -19,7 +20,7 @@ declare global {
 function createPrismaClient() {
   if (databaseUrl.startsWith('postgresql://') || databaseUrl.startsWith('postgres://')) {
     return new PrismaClient({
-      adapter: new PrismaPg({ connectionString: databaseUrl }),
+      adapter: new PrismaPg(isGuardedPreview(process.env) ? previewPostgresOptions(databaseUrl) : { connectionString: databaseUrl }),
     });
   }
 
