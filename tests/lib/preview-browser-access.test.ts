@@ -62,7 +62,20 @@ describe('protected read-only browser access',()=>{
   for(const changed of [{...e,SUPABASE_SERVICE_ROLE_KEY:'sb_secret_changed'},{...e,ZYLO_PREVIEW_ATTESTATION_KEY:'b'.repeat(64)},
     {...e,ZYLO_PREVIEW_KEY_BINDING_PROOF:proof({...claims,project:'uvembydjrayvnrooyywl'})},
     {...e,ZYLO_PREVIEW_KEY_BINDING_PROOF:proof({...claims,expiresAt:Date.now()-1})},
-    {...e,ZYLO_PREVIEW_KEY_BINDING_PROOF:proof({...claims,expiresAt:Date.now()+61*60000})}])expect(()=>runtimeBinding(changed)).toThrow();
+    {...e,ZYLO_PREVIEW_KEY_BINDING_PROOF:proof({...claims,expiresAt:Date.now()+8*24*60*60000})}])expect(()=>runtimeBinding(changed)).toThrow();
   expect(JSON.stringify(runtimeBinding(e))).not.toContain(e.SUPABASE_SERVICE_ROLE_KEY);expect(fetch).not.toHaveBeenCalled();
+ });
+ it('plain protected browser URL gets a short read-only session only with signed Owner approval',async()=>{
+  const e={...env(),SUPABASE_SERVICE_ROLE_KEY:'sb_secret_synthetic_private',NEXT_PUBLIC_SUPABASE_ANON_KEY:'sb_publishable_synthetic_public'};
+  const claims={project:ref,team:e.ZYLO_PREVIEW_TEAM_ID,appProject:e.VERCEL_PROJECT_ID,sourceCommit:e.ZYLO_PREVIEW_SOURCE_COMMIT,method:'STAGING_AUTH_SETTINGS_200',expiresAt:Date.now()+24*60*60000,browserReadOnlyApproved:true};
+  const b=Buffer.from(JSON.stringify(claims)).toString('base64url');const proof=b+'.'+createHmac('sha256',key).update(b).update('\0').update(e.SUPABASE_SERVICE_ROLE_KEY).update('\0').update(e.NEXT_PUBLIC_SUPABASE_ANON_KEY).digest('base64url');
+  for(const [name,value] of Object.entries({...e,ZYLO_PREVIEW_KEY_BINDING_PROOF:proof}))vi.stubEnv(name,value);
+  expect(proxy(new NextRequest(`https://${host}/products`)).headers.get('location')).toBe(`https://${host}/api/internal/preview-access`);
+  const response=await GET(new NextRequest(`https://${host}/api/internal/preview-access`));
+  expect(response.status).toBe(303);expect(response.headers.get('location')).toBe(`https://${host}/products`);
+  const cookie=response.headers.get('set-cookie')!;expect(cookie).toContain('Max-Age=840');expect(cookie).toContain('HttpOnly');expect(cookie).toContain('Secure');
+  expect(proxy(new NextRequest(`https://${host}/api/products`,{method:'POST',headers:{cookie:cookie.split(';')[0]}})).status).toBe(503);
+  expect(proxy(new NextRequest(`https://${host}/api/products`,{method:'POST',headers:{'x-zylo-preview-admission':cookie.split(';')[0].split('=')[1]}})).status).toBe(503);
+  vi.stubEnv('ZYLO_PREVIEW_KEY_BINDING_PROOF',proof+'tampered');expect(proxy(new NextRequest(`https://${host}/products`)).status).toBe(503);
  });
 });

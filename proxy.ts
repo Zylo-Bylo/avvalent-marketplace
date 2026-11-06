@@ -1,13 +1,20 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { previewDecision, admissionFromHeaders } from './lib/preview-policy';
+import { previewDecision, admissionFromHeaders, ownerApprovedBrowserView, PREVIEW_ACCESS_PATH, readOnlyAdmission } from './lib/preview-policy';
 
 export function proxy(request: NextRequest) {
   const decision = previewDecision(request.nextUrl.pathname, request.method, request.nextUrl.hostname,
     request.headers.get('authorization'), admissionFromHeaders(request.headers), process.env);
   // Browser sessions authorize viewing only. Existing explicit-header workflows remain separately gated.
   const browserWrite = decision === 'PASS' && !['GET', 'HEAD'].includes(request.method) &&
-    !request.headers.get('x-zylo-preview-admission') && admissionFromHeaders(request.headers);
+    (readOnlyAdmission(admissionFromHeaders(request.headers)) || !request.headers.get('x-zylo-preview-admission') && admissionFromHeaders(request.headers));
   if (decision === 'BLOCK' || browserWrite) {
+    if (decision === 'BLOCK' && request.method === 'GET' && !request.nextUrl.pathname.startsWith('/api/') &&
+      !request.nextUrl.pathname.startsWith('/_next/') && request.nextUrl.hostname === process.env.VERCEL_URL &&
+      ownerApprovedBrowserView(process.env)) {
+      const response = NextResponse.redirect(new URL(PREVIEW_ACCESS_PATH, request.url), 303);
+      response.headers.set('Cache-Control', 'private, no-store');
+      return response;
+    }
     return NextResponse.json({ error: 'PREVIEW_QUARANTINED' }, { status: 503,
       headers: { 'Cache-Control': 'private, no-store', 'X-Robots-Tag': 'noindex, nofollow' } });
   }

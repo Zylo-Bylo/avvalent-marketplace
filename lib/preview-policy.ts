@@ -38,11 +38,22 @@ function opaqueKeyProof(env: Environment) {
     const claims = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
     requireValue(claims.project === STAGING_REFERENCE && claims.team === TEAM && claims.appProject === PROJECT &&
       claims.sourceCommit === env.ZYLO_PREVIEW_SOURCE_COMMIT && claims.method === 'STAGING_AUTH_SETTINGS_200' &&
-      Number.isSafeInteger(claims.expiresAt) && claims.expiresAt > Date.now() && claims.expiresAt <= Date.now() + 60 * 60 * 1000);
+      Number.isSafeInteger(claims.expiresAt) && claims.expiresAt > Date.now() && claims.expiresAt <= Date.now() + 7 * 24 * 60 * 60 * 1000);
     const expected = createHmac('sha256', signingKey(env)).update(body).update('\0').update(env.SUPABASE_SERVICE_ROLE_KEY || '')
       .update('\0').update(env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '').digest();
     const supplied = Buffer.from(signature, 'base64url');
     requireValue(expected.length === supplied.length && timingSafeEqual(expected, supplied));
+    return true;
+  } catch { return false; }
+}
+
+export function ownerApprovedBrowserView(env: Environment) {
+  try {
+    if (!opaqueKeyProof(env)) return false;
+    const body = env.ZYLO_PREVIEW_KEY_BINDING_PROOF!.split('.')[0];
+    const claims = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
+    if (claims.browserReadOnlyApproved !== true) return false;
+    runtimeBinding(env);
     return true;
   } catch { return false; }
 }
@@ -160,7 +171,11 @@ export function attestationAuthorized(authorization: string | null, env: Environ
   } catch { return false; }
 }
 
-export type Admission = { policy: string; deploymentId: string; fingerprint: string; expiresAt: number };
+export type Admission = { policy: string; deploymentId: string; fingerprint: string; expiresAt: number; access?: 'read-only' };
+export function readOnlyAdmission(ticket: string | null) {
+  try { return JSON.parse(Buffer.from((ticket || '').split('.')[0], 'base64url').toString('utf8')).access === 'read-only'; }
+  catch { return false; }
+}
 
 // Host-only review tool primitive. There is deliberately NO HTTP ticket issuer.
 // A later owner-authorized operator must compare provider ID/source/protection
@@ -180,7 +195,7 @@ export function admittedRequest(ticket: string | null, env: Environment, now = D
     const provided = Buffer.from(signature, 'base64url');
     if (provided.length !== expected.length || !timingSafeEqual(provided, expected)) return false;
     const claims: Admission = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
-    return claims.policy === PREVIEW_POLICY && claims.deploymentId === binding.deploymentId &&
+    return (claims.access === undefined || claims.access === 'read-only') && claims.policy === PREVIEW_POLICY && claims.deploymentId === binding.deploymentId &&
       claims.fingerprint === binding.fingerprint && Number.isSafeInteger(claims.expiresAt) &&
       claims.expiresAt > now && claims.expiresAt <= now + 15 * 60 * 1000;
   } catch { return false; }
