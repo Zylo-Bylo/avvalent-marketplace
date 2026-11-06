@@ -1,4 +1,5 @@
 import type { PrismaClient } from '@prisma/client';
+import { consumePreviewLoginSecurityWrite } from './preview-login-security';
 
 export function disabledBuildDatabase(reason = 'PREVIEW_BUILD_DATA_ACCESS_DISABLED'): PrismaClient {
   return new Proxy({} as PrismaClient, {
@@ -9,10 +10,10 @@ export function disabledBuildDatabase(reason = 'PREVIEW_BUILD_DATA_ACCESS_DISABL
 export function guardPreviewPrisma(client: PrismaClient, admit: () => Promise<void | 'read-only'>): PrismaClient {
   const extended = client.$extends({
     query: {
-      async $allOperations({ args, query, operation }) {
+      async $allOperations({ args, query, operation, model }) {
         const access = await admit(); // model operations and top-level raw SQL; PrismaPromise preserved
         if (access === 'read-only' && !['findMany','findFirst','findUnique','findFirstOrThrow','findUniqueOrThrow','count','aggregate','groupBy'].includes(operation)) {
-          throw new Error('PREVIEW_READ_ONLY_DATABASE');
+          if (!consumePreviewLoginSecurityWrite(model, operation, args)) throw new Error('PREVIEW_READ_ONLY_DATABASE');
         }
         return query(args);
       },

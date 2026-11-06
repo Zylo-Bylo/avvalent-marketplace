@@ -1,0 +1,67 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { NextRequest } from 'next/server';
+import { createHmac } from 'node:crypto';
+import { consumePreviewLoginSecurityWrite, withPreviewLoginSecurityWrite } from '../../lib/preview-login-security';
+import { approvedPreviewLoginEmail, ownerApprovedBrowserLogin, runtimeBinding, signAdmission, PREVIEW_COOKIE } from '../../lib/preview-policy';
+import { proxy } from '../../proxy';
+
+const userId='synthetic-user', args={where:{id:userId},data:{failedLoginAttempts:0,lockedUntil:null}};
+it('security writes need an active one-use scoped grant',async()=>{
+ expect(consumePreviewLoginSecurityWrite('User','update',args)).toBe(false);
+ await withPreviewLoginSecurityWrite(userId,async()=>{
+  expect(consumePreviewLoginSecurityWrite('User','update',args)).toBe(true);
+  expect(consumePreviewLoginSecurityWrite('User','update',args)).toBe(false);
+ });
+ expect(consumePreviewLoginSecurityWrite('User','update',args)).toBe(false);
+});
+it.each([
+ ['Product','update',args], ['User','updateMany',args], [undefined,'$executeRaw',args],
+ ['User','update',{...args,where:{id:'another-user'}}],
+ ['User','update',{...args,data:{...args.data,role:'ADMIN'}}],
+ ['User','update',{...args,data:{...args.data,emailOtpHash:'forbidden'}}],
+ ['User','update',{...args,data:{...args.data,vendorProfile:{create:{}}}}],
+ ['User','update',{...args,include:{vendorProfile:true}}],
+ ['User','update',{...args,data:{...args.data,failedLoginAttempts:{increment:1}}}],
+ ['User','update',{...args,data:{...args.data,failedLoginAttempts:-1}}],
+ ['User','update',{...args,data:{...args.data,lockedUntil:new Date(Date.now()+2*60*60000)}}],
+ ] as const)('rejects out-of-scope mutation %#', async(model,operation,input)=>{
+ await withPreviewLoginSecurityWrite(userId,async()=>expect(consumePreviewLoginSecurityWrite(model,operation,input)).toBe(false));
+});
+it('retains failed-login lockout and revokes grants after errors',async()=>{
+ await withPreviewLoginSecurityWrite(userId,async()=>expect(consumePreviewLoginSecurityWrite('User','update',
+  {where:{id:userId},data:{failedLoginAttempts:5,lockedUntil:new Date(Date.now()+15*60000)}})).toBe(true));
+ await expect(withPreviewLoginSecurityWrite(userId,async()=>{throw Error('synthetic');})).rejects.toThrow('synthetic');
+ expect(consumePreviewLoginSecurityWrite('User','update',args)).toBe(false);
+});
+
+const host='zylo-buylo-synthetic.vercel.app',ref='tltcnxuhrqweyxpxjdtd',key='a'.repeat(64);
+function fixture(loginApproved=true, emails:unknown=['owner@example.test']) {
+ const e={VERCEL_ENV:'preview',ZYLO_PREVIEW_GUARD:'1',VERCEL_URL:host,VERCEL_PROJECT_ID:'prj_KYyr0ldIdiNLThhyCVq1jDAQRfxY',VERCEL_DEPLOYMENT_ID:'dpl_synthetic',
+  ZYLO_PREVIEW_TEAM_ID:'team_u65NXxpRF4RdmU2jgzLMTlnm',ZYLO_PREVIEW_SOURCE_COMMIT:'8'.repeat(40),ZYLO_PREVIEW_ATTESTATION_KEY:key,
+  DATABASE_URL:`postgresql://postgres.${ref}:synthetic@aws-1-ap-south-1.pooler.supabase.com:6543/postgres?sslmode=verify-full`,
+  DIRECT_DATABASE_URL:`postgresql://postgres.${ref}:synthetic@aws-1-ap-south-1.pooler.supabase.com:5432/postgres?sslmode=verify-full`,
+  SUPABASE_URL:`https://${ref}.supabase.co`,NEXT_PUBLIC_SUPABASE_URL:`https://${ref}.supabase.co`,SUPABASE_SERVICE_ROLE_KEY:'sb_secret_synthetic',NEXT_PUBLIC_SUPABASE_ANON_KEY:'sb_publishable_synthetic',ZYLO_PREVIEW_KEY_BINDING_PROOF:''};
+ const body=Buffer.from(JSON.stringify({project:ref,team:e.ZYLO_PREVIEW_TEAM_ID,appProject:e.VERCEL_PROJECT_ID,sourceCommit:e.ZYLO_PREVIEW_SOURCE_COMMIT,
+  method:'STAGING_AUTH_SETTINGS_200',expiresAt:Date.now()+60*60000,browserReadOnlyApproved:true,browserLoginApproved:loginApproved,loginEmails:emails})).toString('base64url');
+ e.ZYLO_PREVIEW_KEY_BINDING_PROOF=body+'.'+createHmac('sha256',key).update(body).update('\0').update(e.SUPABASE_SERVICE_ROLE_KEY).update('\0').update(e.NEXT_PUBLIC_SUPABASE_ANON_KEY).digest('base64url');
+ return e;
+}
+beforeEach(()=>{vi.spyOn(globalThis,'fetch').mockRejectedValue(Error('OFFLINE_NETWORK_FORBIDDEN'));});
+afterEach(()=>{vi.unstubAllEnvs();vi.restoreAllMocks();});
+it('view-only approval never enables login and account allowlist is mandatory',()=>{
+ expect(ownerApprovedBrowserLogin(fixture(false))).toBe(false);
+ for(const emails of [null,[],['OWNER@example.test'],['bad'],Array(11).fill('owner@example.test')])expect(ownerApprovedBrowserLogin(fixture(true,emails))).toBe(false);
+ const e=fixture();expect(approvedPreviewLoginEmail('owner@example.test',e)).toBe(true);expect(approvedPreviewLoginEmail('other@example.test',e)).toBe(false);
+});
+it('only same-origin JSON login passes with bound admission and explicit signed login approval',()=>{
+ const e=fixture();for(const [k,v] of Object.entries(e))vi.stubEnv(k,v);
+ const binding=runtimeBinding(e);const cookie=PREVIEW_COOKIE+'='+signAdmission({policy:binding.policy,deploymentId:binding.deploymentId,fingerprint:binding.fingerprint,expiresAt:Date.now()+5*60000,access:'read-only'},key);
+ const request=(path='/api/auth/login',origin=`https://${host}`,type='application/json',value=cookie)=>new NextRequest(`https://${host}${path}`,{method:'POST',headers:{cookie:value,origin,'content-type':type}});
+ expect(proxy(request()).headers.get('x-middleware-next')).toBe('1');
+ for(const path of ['/api/products','/api/auth/signup','/api/auth/resend-otp','/api/auth/reset-password','/api/auth/login/'])expect(proxy(request(path)).status).toBe(503);
+ expect(proxy(request('/api/auth/login','https://other.invalid')).status).toBe(503);
+ expect(proxy(request('/api/auth/login',`https://${host}`,'text/plain')).status).toBe(503);
+ expect(proxy(request('/api/auth/login',`https://${host}`,'application/json','')).status).toBe(503);
+ vi.stubEnv('ZYLO_PREVIEW_KEY_BINDING_PROOF',fixture(false).ZYLO_PREVIEW_KEY_BINDING_PROOF);expect(proxy(request()).status).toBe(503);
+ expect(fetch).not.toHaveBeenCalled();
+});

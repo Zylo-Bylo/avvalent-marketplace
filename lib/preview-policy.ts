@@ -58,6 +58,24 @@ export function ownerApprovedBrowserView(env: Environment) {
   } catch { return false; }
 }
 
+// A read-only view approval alone never authorizes sign-in side effects.
+export function ownerApprovedBrowserLogin(env: Environment) {
+  try {
+    if (!ownerApprovedBrowserView(env)) return false;
+    const claims = JSON.parse(Buffer.from(env.ZYLO_PREVIEW_KEY_BINDING_PROOF!.split('.')[0], 'base64url').toString('utf8'));
+    return claims.browserLoginApproved === true && Array.isArray(claims.loginEmails) &&
+      claims.loginEmails.length > 0 && claims.loginEmails.length <= 10 &&
+      claims.loginEmails.every((email: unknown) => typeof email === 'string' && email.length <= 254 &&
+        /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) && email === email.toLowerCase());
+  } catch { return false; }
+}
+
+export function approvedPreviewLoginEmail(email: string, env: Environment) {
+  if (!ownerApprovedBrowserLogin(env)) return false;
+  const claims = JSON.parse(Buffer.from(env.ZYLO_PREVIEW_KEY_BINDING_PROOF!.split('.')[0], 'base64url').toString('utf8'));
+  return claims.loginEmails.includes(email);
+}
+
 function projectClaim(key: string | undefined, role: string, env?: Environment) {
   requireValue(key && key.length <= 8192);
   if (key!.startsWith(role === 'service_role' ? 'sb_secret_' : 'sb_publishable_')) {
