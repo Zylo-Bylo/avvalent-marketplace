@@ -3,6 +3,7 @@ import { NextRequest } from 'next/server';
 import { GET, POST } from '../../app/api/internal/preview-access/route';
 import { admittedRequest, admissionFromHeaders, PREVIEW_COOKIE, runtimeBinding, runtimeFieldStatus, signAdmission } from '../../lib/preview-policy';
 import { proxy } from '../../proxy';
+import { createHmac } from 'node:crypto';
 
 const host = 'zylo-buylo-synthetic.vercel.app', ref = 'tltcnxuhrqweyxpxjdtd', key = 'a'.repeat(64);
 const jwt = (role: string) => 'synthetic.' + Buffer.from(JSON.stringify({ ref, role })).toString('base64url') + '.synthetic';
@@ -51,5 +52,17 @@ describe('protected read-only browser access',()=>{
   const result=runtimeFieldStatus(values);expect(result.fields.DATABASE_URL.valid).toBe(false);expect(result.fields.ZYLO_PREVIEW_TEAM_ID.missing).toBe(true);
   const text=JSON.stringify(result);for(const value of [key,'synthetic-secret',jwt('service_role'),'postgresql://'])expect(text).not.toContain(value);
   expect(result.productionExclusion).toBe('UNVERIFIED');expect(fetch).not.toHaveBeenCalled();
+ });
+ it('modern keys require a signed proof tied to exact active keys and Staging',()=>{
+  const e={...env(),SUPABASE_SERVICE_ROLE_KEY:'sb_secret_synthetic_private',NEXT_PUBLIC_SUPABASE_ANON_KEY:'sb_publishable_synthetic_public',ZYLO_PREVIEW_KEY_BINDING_PROOF:''};
+  expect(()=>runtimeBinding(e)).toThrow();
+  const claims={project:ref,team:e.ZYLO_PREVIEW_TEAM_ID,appProject:e.VERCEL_PROJECT_ID,sourceCommit:e.ZYLO_PREVIEW_SOURCE_COMMIT,method:'STAGING_AUTH_SETTINGS_200',expiresAt:Date.now()+30*60000};
+  const proof=(data=claims)=>{const b=Buffer.from(JSON.stringify(data)).toString('base64url');return b+'.'+createHmac('sha256',key).update(b).update('\0').update(e.SUPABASE_SERVICE_ROLE_KEY).update('\0').update(e.NEXT_PUBLIC_SUPABASE_ANON_KEY).digest('base64url');};
+  e.ZYLO_PREVIEW_KEY_BINDING_PROOF=proof();expect(runtimeBinding(e).verdict).toBe('STAGING_MATCH');
+  for(const changed of [{...e,SUPABASE_SERVICE_ROLE_KEY:'sb_secret_changed'},{...e,ZYLO_PREVIEW_ATTESTATION_KEY:'b'.repeat(64)},
+    {...e,ZYLO_PREVIEW_KEY_BINDING_PROOF:proof({...claims,project:'uvembydjrayvnrooyywl'})},
+    {...e,ZYLO_PREVIEW_KEY_BINDING_PROOF:proof({...claims,expiresAt:Date.now()-1})},
+    {...e,ZYLO_PREVIEW_KEY_BINDING_PROOF:proof({...claims,expiresAt:Date.now()+61*60000})}])expect(()=>runtimeBinding(changed)).toThrow();
+  expect(JSON.stringify(runtimeBinding(e))).not.toContain(e.SUPABASE_SERVICE_ROLE_KEY);expect(fetch).not.toHaveBeenCalled();
  });
 });

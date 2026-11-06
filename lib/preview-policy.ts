@@ -31,8 +31,29 @@ function requireValue(ok: unknown) {
   if (!ok) throw new Error('PREVIEW_BINDING_UNVERIFIED');
 }
 
-function projectClaim(key: string | undefined, role: string) {
+function opaqueKeyProof(env: Environment) {
+  try {
+    const [body, signature, extra] = (env.ZYLO_PREVIEW_KEY_BINDING_PROOF || '').split('.');
+    requireValue(body && signature && !extra && body.length < 2048);
+    const claims = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
+    requireValue(claims.project === STAGING_REFERENCE && claims.team === TEAM && claims.appProject === PROJECT &&
+      claims.sourceCommit === env.ZYLO_PREVIEW_SOURCE_COMMIT && claims.method === 'STAGING_AUTH_SETTINGS_200' &&
+      Number.isSafeInteger(claims.expiresAt) && claims.expiresAt > Date.now() && claims.expiresAt <= Date.now() + 60 * 60 * 1000);
+    const expected = createHmac('sha256', signingKey(env)).update(body).update('\0').update(env.SUPABASE_SERVICE_ROLE_KEY || '')
+      .update('\0').update(env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '').digest();
+    const supplied = Buffer.from(signature, 'base64url');
+    requireValue(expected.length === supplied.length && timingSafeEqual(expected, supplied));
+    return true;
+  } catch { return false; }
+}
+
+function projectClaim(key: string | undefined, role: string, env?: Environment) {
   requireValue(key && key.length <= 8192);
+  if (key!.startsWith(role === 'service_role' ? 'sb_secret_' : 'sb_publishable_')) {
+    requireValue(env && opaqueKeyProof(env));
+    // Project/role assessment from authenticated Staging gateway proof, not a JWT signature.
+    return { project: STAGING_REFERENCE, role, signatureVerified: false };
+  }
   const parts = key!.split('.');
   requireValue(parts.length === 3);
   const claims = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
@@ -88,8 +109,8 @@ export function runtimeBinding(env: Environment) {
     directDatabase: databaseIdentity(env.DIRECT_DATABASE_URL),
     supabase: supabaseIdentity(env.SUPABASE_URL),
     nextPublicSupabase: supabaseIdentity(env.NEXT_PUBLIC_SUPABASE_URL),
-    serviceRoleClaim: projectClaim(env.SUPABASE_SERVICE_ROLE_KEY, 'service_role'),
-    anonymousClaim: projectClaim(env.NEXT_PUBLIC_SUPABASE_ANON_KEY, 'anon'),
+    serviceRoleClaim: projectClaim(env.SUPABASE_SERVICE_ROLE_KEY, 'service_role', env),
+    anonymousClaim: projectClaim(env.NEXT_PUBLIC_SUPABASE_ANON_KEY, 'anon', env),
   };
   const evidence = {
     policy: PREVIEW_POLICY, deploymentId: env.VERCEL_DEPLOYMENT_ID!, sourceCommit: env.ZYLO_PREVIEW_SOURCE_COMMIT!,
@@ -111,7 +132,7 @@ export function runtimeFieldStatus(env: Environment) {
     ZYLO_PREVIEW_ATTESTATION_KEY: v => requireValue(/^[a-f0-9]{64}$/.test(v || '')),
     DATABASE_URL: databaseIdentity, DIRECT_DATABASE_URL: databaseIdentity,
     SUPABASE_URL: supabaseIdentity, NEXT_PUBLIC_SUPABASE_URL: supabaseIdentity,
-    SUPABASE_SERVICE_ROLE_KEY: v => projectClaim(v, 'service_role'), NEXT_PUBLIC_SUPABASE_ANON_KEY: v => projectClaim(v, 'anon'),
+    SUPABASE_SERVICE_ROLE_KEY: v => projectClaim(v, 'service_role', env), NEXT_PUBLIC_SUPABASE_ANON_KEY: v => projectClaim(v, 'anon', env),
   };
   const fields = Object.fromEntries(Object.entries(checks).map(([name, test]) => {
     const present = typeof env[name] === 'string' && env[name]!.length > 0;
