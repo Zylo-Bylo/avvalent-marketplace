@@ -13,7 +13,8 @@ function correctHost(request: NextRequest) {
 // The signed capability stays in a URL fragment, never a query/request URL or referrer.
 export async function GET(request: NextRequest) {
   if (!correctHost(request)) return new NextResponse(null, { status: 404, headers });
-  if (ownerApprovedBrowserView(process.env)) {
+  const catalog = process.env.ZYLO_PREVIEW_CATALOG_SCHEMA !== undefined;
+  if (!catalog && ownerApprovedBrowserView(process.env)) {
     const binding = runtimeBinding(process.env);
     const ticket = signAdmission({ policy: binding.policy, deploymentId: binding.deploymentId,
       fingerprint: binding.fingerprint, expiresAt: Date.now() + 14 * 60000, access: 'read-only' }, process.env.ZYLO_PREVIEW_ATTESTATION_KEY!);
@@ -27,7 +28,7 @@ export async function GET(request: NextRequest) {
   }
   const nonce = randomBytes(16).toString('hex');
   return new NextResponse(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Zylo-Buylo protected Preview</title><body><main><h1>Protected Preview</h1><p id="status">Verifying your read-only Preview session…</p></main><script nonce="${nonce}">
-  (async()=>{const ticket=new URLSearchParams(location.hash.slice(1)).get('admission');history.replaceState(null,'',location.pathname);if(!ticket)throw Error();const r=await fetch(location.pathname,{method:'POST',headers:{'Content-Type':'application/json'},credentials:'same-origin',body:JSON.stringify({ticket})});if(!r.ok)throw Error();location.replace('/products');})().catch(()=>{document.getElementById('status').textContent='Preview access is missing or expired. Request a fresh verified access link.';});
+  (async()=>{const ticket=new URLSearchParams(location.hash.slice(1)).get('admission');history.replaceState(null,'',location.pathname);if(!ticket)throw Error();const r=await fetch(location.pathname,{method:'POST',headers:{'Content-Type':'application/json'},credentials:'same-origin',body:JSON.stringify({ticket})});if(!r.ok)throw Error();location.replace('${catalog ? '/login?role=vendor' : '/products'}');})().catch(()=>{document.getElementById('status').textContent='Preview access is missing or expired. Request a fresh verified access link.';});
   </script></body></html>`, { headers: { ...headers, 'Content-Type': 'text/html; charset=utf-8',
     'Content-Security-Policy': `default-src 'none'; script-src 'nonce-${nonce}'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'` } });
 }
@@ -44,7 +45,8 @@ export async function POST(request: NextRequest) {
     const binding = runtimeBinding(process.env); // no DB connection; configuration must still match at activation.
     const claims = JSON.parse(Buffer.from(body.ticket.split('.')[0], 'base64url').toString('utf8'));
     const response = NextResponse.json({ status: 'READ_ONLY_PREVIEW_SESSION' }, { headers });
-    const readOnlyTicket = signAdmission({policy:binding.policy,deploymentId:binding.deploymentId,fingerprint:binding.fingerprint,expiresAt:claims.expiresAt,access:'read-only'},process.env.ZYLO_PREVIEW_ATTESTATION_KEY!);
+    const readOnlyTicket = signAdmission({policy:binding.policy,deploymentId:binding.deploymentId,fingerprint:binding.fingerprint,expiresAt:claims.expiresAt,access:'read-only',
+      ...(claims.catalogAcceptanceRun ? {catalogAcceptanceRun:claims.catalogAcceptanceRun,catalogAcceptanceEmail:claims.catalogAcceptanceEmail} : {})},process.env.ZYLO_PREVIEW_ATTESTATION_KEY!);
     response.cookies.set(PREVIEW_COOKIE, readOnlyTicket, { httpOnly: true, secure: true, sameSite: 'strict', path: '/',
       maxAge: Math.min(900, Math.floor((claims.expiresAt - Date.now()) / 1000)) });
     return response;

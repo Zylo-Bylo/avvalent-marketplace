@@ -12,6 +12,33 @@ const ATTESTATION_PATH = '/api/internal/preview-binding';
 export { ATTESTATION_PATH };
 export const PREVIEW_ACCESS_PATH = '/api/internal/preview-access';
 export const PREVIEW_PRODUCT_IMAGE_PATH = '/api/internal/preview-product-image';
+export const CATALOG_ACCEPTANCE_SAVE_PATH = '/api/products/create';
+export const CATALOG_ACCEPTANCE_RUN = 'zb-stg-at-300-20261109-a';
+export const CATALOG_ACCEPTANCE_EMAIL = 'vendor.staging@zylo-buylo.com';
+
+export function catalogAcceptanceOperation(request: Request, env: Environment) {
+  try {
+    const binding = runtimeBinding(env);
+    const ticket = admissionFromHeaders(request.headers);
+    if (!binding.catalogAcceptanceSchema || !ownerApprovedBrowserLogin(env) ||
+        new URL(request.url).origin !== `https://${binding.hostname}` ||
+        request.headers.get('origin') !== `https://${binding.hostname}` ||
+        !admittedRequest(ticket, env)) return null;
+    const claims = JSON.parse(Buffer.from(env.ZYLO_PREVIEW_KEY_BINDING_PROOF!.split('.')[0], 'base64url').toString('utf8'));
+    const grant: Admission = JSON.parse(Buffer.from(ticket!.split('.')[0], 'base64url').toString('utf8'));
+    if (claims.loginEmails.length !== 1 || claims.loginEmails[0] !== CATALOG_ACCEPTANCE_EMAIL ||
+        grant.catalogAcceptanceRun !== CATALOG_ACCEPTANCE_RUN || grant.catalogAcceptanceEmail !== CATALOG_ACCEPTANCE_EMAIL ||
+        grant.expiresAt > claims.expiresAt) return null;
+    const path = new URL(request.url).pathname;
+    const type = request.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
+    if (path === PREVIEW_PRODUCT_IMAGE_PATH && type === 'image/png' && request.method === 'POST') return 'image';
+    if (path === CATALOG_ACCEPTANCE_SAVE_PATH && type === 'application/json') {
+      if (request.method === 'POST') return 'submit';
+      if (request.method === 'PATCH') return 'edit';
+    }
+    return null;
+  } catch { return null; }
+}
 export const PREVIEW_COOKIE = '__Host-zylo-preview-admission';
 export function admissionFromHeaders(incoming: { get(name: string): string | null }) {
   const explicit = incoming.get('x-zylo-preview-admission');
@@ -219,7 +246,8 @@ export function attestationAuthorized(authorization: string | null, env: Environ
   } catch { return false; }
 }
 
-export type Admission = { policy: string; deploymentId: string; fingerprint: string; expiresAt: number; access?: 'read-only' };
+export type Admission = { policy: string; deploymentId: string; fingerprint: string; expiresAt: number; access?: 'read-only';
+  catalogAcceptanceRun?: string; catalogAcceptanceEmail?: string };
 export function readOnlyAdmission(ticket: string | null) {
   try { return JSON.parse(Buffer.from((ticket || '').split('.')[0], 'base64url').toString('utf8')).access === 'read-only'; }
   catch { return false; }
@@ -245,7 +273,10 @@ export function admittedRequest(ticket: string | null, env: Environment, now = D
     const claims: Admission = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
     const accessAllowed = claims.access === 'read-only' ||
       (claims.access === undefined && !binding.catalogAcceptanceSchema);
-    return accessAllowed && claims.policy === PREVIEW_POLICY && claims.deploymentId === binding.deploymentId &&
+    const scoped = claims.catalogAcceptanceRun !== undefined || claims.catalogAcceptanceEmail !== undefined;
+    const scopeAllowed = !scoped || (binding.catalogAcceptanceSchema === CATALOG_ACCEPTANCE_SCHEMA &&
+      claims.catalogAcceptanceRun === CATALOG_ACCEPTANCE_RUN && claims.catalogAcceptanceEmail === CATALOG_ACCEPTANCE_EMAIL);
+    return accessAllowed && scopeAllowed && claims.policy === PREVIEW_POLICY && claims.deploymentId === binding.deploymentId &&
       claims.fingerprint === binding.fingerprint && Number.isSafeInteger(claims.expiresAt) &&
       claims.expiresAt > now && claims.expiresAt <= now + 15 * 60 * 1000;
   } catch { return false; }

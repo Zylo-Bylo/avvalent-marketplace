@@ -10,9 +10,16 @@ import { getAuthSession } from '@/lib/session-cookies';
 import { normalizeVariants } from '@/lib/variants';
 import { isMissingCatalogSchema, catalogMigrationRequired } from '@/lib/catalog-schema';
 import { validateVendorVariantRows } from '@/lib/category-variant-config';
+import { acceptanceCategory, acceptanceDenied, acceptanceImage, acceptanceName, acceptanceSku, acceptanceSubcategory, acceptanceVariantSku, advanceAcceptance, captureAcceptance } from '@/lib/catalog-acceptance';
+import { catalogAcceptanceOperation } from '@/lib/preview-policy';
+import type { Prisma } from '@prisma/client';
 
 export async function POST(request: Request) {
+  const acceptance = process.env.ZYLO_PREVIEW_CATALOG_SCHEMA !== undefined;
   try {
+    const editing = request.method === 'PATCH';
+    const operation = editing ? 'edit' : 'submit';
+    if (acceptance && catalogAcceptanceOperation(request, process.env) !== operation) throw Error(acceptanceDenied);
     const session = await getAuthSession();
 
     if (!session) {
@@ -62,7 +69,8 @@ export async function POST(request: Request) {
       productId,
     } = await request.json();
 
-    const { prisma } = await import('@/lib/prisma');
+    const database = await import('@/lib/prisma');
+    const { prisma } = database;
     const currentUser = shouldUseLocalSqliteAuth()
       ? null
       : await prisma.user.findUnique({
@@ -95,7 +103,6 @@ export async function POST(request: Request) {
       );
     }
 
-    const editing = request.method === 'PATCH';
     if (editing && (typeof productId !== 'string' || !productId.trim())) {
       return NextResponse.json({ error: 'Product ID is required.' }, { status: 400 });
     }
@@ -273,13 +280,27 @@ export async function POST(request: Request) {
       ...row,
       sku: String(variants[index]?.sku || '').trim() || row.sku,
     }));
-    const product = await prisma.$transaction(async (tx) => {
+    if (acceptance && (name !== acceptanceName || productSku !== acceptanceSku || productType !== 'Shampoo' ||
+      categoryId !== acceptanceCategory || subcategoryId !== acceptanceSubcategory ||
+      !Array.isArray(images) || images.length !== 1 || images[0] !== acceptanceImage || rows.length !== 1 ||
+      rows[0].sku !== acceptanceVariantSku || rows[0].sizeLabel !== '300 mL' || rows[0].color || rows[0].numericSize ||
+      (rows[0].imageUrl && rows[0].imageUrl !== acceptanceImage) ||
+      rows[0].barcode !== (editing ? '0000000000302' : '0000000000301') ||
+      stock !== (editing ? 11 : 7) || productData.vendorPrice !== (editing ? 130 : 120) ||
+      productData.price !== (editing ? 195 : 184) || productData.mrp !== (editing ? 319 : 299) ||
+      rows[0].price !== productData.price || rows[0].mrp !== productData.mrp || rows[0].vendorPrice !== productData.vendorPrice ||
+      (editing ? !rows[0].id : !!productId || !!rows[0].id))) throw Error(acceptanceDenied);
+
+    const save = async (tx: Prisma.TransactionClient) => {
+      if (acceptance) await advanceAcceptance(tx, request, operation, session, editing ? 3 : 2, editing ? 4 : 3,
+        editing ? { productId, variantId: rows[0].id! } : undefined);
       // Check the explicitly migrated column before issuing any writes.
       await tx.$queryRaw`SELECT "ProductVariant"."barcode" FROM "ProductVariant" LIMIT 0`;
       const saved = currentProduct
         ? await tx.product.update({ where: { id: currentProduct.id, vendorId: vendor.id }, data: { ...productData, slug: undefined } })
         : await tx.product.create({ data: productData });
       const previous = await tx.productVariant.findMany({ where: { productId: saved.id }, select: { id: true } });
+      if (acceptance && previous.length !== (editing ? 1 : 0)) throw Error(acceptanceDenied);
       const existingIds = new Set(previous.map(row => row.id));
       const retained = rows.flatMap(row => row.id ? [row.id] : []);
       if (new Set(retained).size !== retained.length || retained.some(id => !existingIds.has(id))) {
@@ -291,9 +312,10 @@ export async function POST(request: Request) {
       }
       if (removed.length) await tx.productVariant.deleteMany({ where: { productId: saved.id, id: { in: removed } } });
       if (retained.length) await tx.productVariant.updateMany({ where: { productId: saved.id }, data: { sku: null } });
+      let variantId: string | undefined;
       for (const { id, ...data } of rows) {
         if (id) await tx.productVariant.update({ where: { id, productId: saved.id }, data });
-        else await tx.productVariant.create({ data: { ...data, productId: saved.id } });
+        else variantId = (await tx.productVariant.create({ data: { ...data, productId: saved.id } })).id;
       }
       const inventory = await tx.inventory.findUnique({ where: { productId: saved.id } });
       if (inventory && stock < inventory.reservedStock) throw new Error('Stock cannot be below reserved stock.');
@@ -305,12 +327,18 @@ export async function POST(request: Request) {
         const update = await tx.inventory.updateMany({ where: { id: inventory.id, currentStock: inventory.currentStock, reservedStock: inventory.reservedStock }, data: stockData });
         if (!update.count) throw new Error("Stock changed while saving. Reopen the product and retry.");
       } else {
-        await tx.inventory.create({ data: { ...stockData, productId: saved.id, vendorId: vendor.id } });
+        const created = await tx.inventory.create({ data: { ...stockData, productId: saved.id, vendorId: vendor.id } });
+        if (acceptance && !editing) {
+          if (!variantId) throw Error(acceptanceDenied);
+          await captureAcceptance(tx, { productId: saved.id, variantId, inventoryId: created.id });
+        }
       }
       return saved;
-    });
+    };
+    const product = acceptance ? await database.catalogAcceptanceTransaction(request, operation, save) : await prisma.$transaction(save);
     return NextResponse.json(product, { status: editing ? 200 : 201 });
   } catch (error) {
+    if (acceptance) return NextResponse.json({ error: acceptanceDenied }, { status: 403 });
     if (isMissingCatalogSchema(error)) return catalogMigrationRequired();
     console.error('Product creation error:', error);
     const message = error instanceof Error ? error.message : 'Unknown product creation error';

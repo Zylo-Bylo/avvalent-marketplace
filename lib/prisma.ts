@@ -1,8 +1,8 @@
 import dotenv from 'dotenv';
-import { PrismaClient } from '@prisma/client';
+import { PrismaClient, type Prisma } from '@prisma/client';
 import { PrismaBetterSqlite3 } from '@prisma/adapter-better-sqlite3';
 import { PrismaPg } from '@prisma/adapter-pg';
-import { isGuardedPreview, runtimeBinding } from './preview-policy';
+import { CATALOG_ACCEPTANCE_ROLE, CATALOG_ACCEPTANCE_SCHEMA, catalogAcceptanceOperation, isGuardedPreview, runtimeBinding } from './preview-policy';
 import { assertPreviewDataAccess } from './preview-request';
 import { disabledBuildDatabase, guardPreviewPrisma } from './preview-prisma';
 import { previewPostgresOptions } from './preview-postgres';
@@ -34,11 +34,30 @@ function createPrismaClient(catalogSchema?: string) {
   });
 }
 
+let catalogClient: PrismaClient | undefined;
+
 function createPreviewClient() {
   let binding: ReturnType<typeof runtimeBinding>;
   try { binding = runtimeBinding(process.env); }
   catch { return disabledBuildDatabase('PREVIEW_BINDING_UNVERIFIED'); }
-  return guardPreviewPrisma(createPrismaClient(binding.catalogAcceptanceSchema), assertPreviewDataAccess);
+  const client = createPrismaClient(binding.catalogAcceptanceSchema);
+  if (binding.catalogAcceptanceSchema) catalogClient = client;
+  return guardPreviewPrisma(client, assertPreviewDataAccess);
+}
+
+// Only the fixture handlers use this client; the normal Prisma export stays read-only.
+export async function catalogAcceptanceTransaction<T>(request: Request, operation: 'image' | 'submit' | 'edit',
+  action: (tx: Prisma.TransactionClient) => Promise<T>) {
+  if (!catalogClient || catalogAcceptanceOperation(request, process.env) !== operation ||
+      await assertPreviewDataAccess() !== 'read-only') throw new Error('CATALOG_ACCEPTANCE_DENIED');
+  return catalogClient.$transaction(async tx => {
+    const [identity] = await tx.$queryRaw<{ role: string; path: string[] }[]>`
+      SELECT current_user::text AS role, current_schemas(false)::text[] AS path`;
+    if (identity?.role !== CATALOG_ACCEPTANCE_ROLE || identity.path.length !== 1 || identity.path[0] !== CATALOG_ACCEPTANCE_SCHEMA) {
+      throw new Error('CATALOG_ACCEPTANCE_DENIED');
+    }
+    return action(tx);
+  }, { maxWait: 3000, timeout: 10000 });
 }
 
 export const prisma = process.env.ZYLO_PREVIEW_BUILD === '1'
