@@ -1,7 +1,19 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { previewDecision, admissionFromHeaders, ownerApprovedBrowserView, ownerApprovedBrowserLogin, PREVIEW_ACCESS_PATH, readOnlyAdmission, approvedProductImageTest, PREVIEW_PRODUCT_IMAGE_PATH } from './lib/preview-policy';
 
+const catalogAcceptancePaths = new Set([
+  '/', '/login', '/vendor/dashboard', '/vendor/dashboard/upload',
+  '/api/auth/login', '/api/auth/me', '/api/auth/logout', '/api/vendor/products',
+  '/api/vendor/orders', '/api/vendor/notifications', '/api/categories', '/api/category-templates',
+  PREVIEW_ACCESS_PATH, '/api/internal/preview-binding', PREVIEW_PRODUCT_IMAGE_PATH,
+]);
+
 export function proxy(request: NextRequest) {
+  const pathname = request.nextUrl.pathname;
+  if (process.env.ZYLO_PREVIEW_CATALOG_SCHEMA !== undefined &&
+      !catalogAcceptancePaths.has(pathname) && !pathname.startsWith('/_next/static/')) {
+    return new NextResponse(null, { status: 404, headers: { 'Cache-Control': 'private, no-store' } });
+  }
   const decision = previewDecision(request.nextUrl.pathname, request.method, request.nextUrl.hostname,
     request.headers.get('authorization'), admissionFromHeaders(request.headers), process.env);
   // Browser sessions authorize viewing only. Existing explicit-header workflows remain separately gated.
@@ -23,6 +35,9 @@ export function proxy(request: NextRequest) {
     }
     return NextResponse.json({ error: 'PREVIEW_QUARANTINED' }, { status: 503,
       headers: { 'Cache-Control': 'private, no-store', 'X-Robots-Tag': 'noindex, nofollow' } });
+  }
+  if (process.env.ZYLO_PREVIEW_CATALOG_SCHEMA !== undefined && pathname === '/') {
+    return NextResponse.redirect(new URL('/login?role=vendor', request.url), 303);
   }
   if (request.nextUrl.hostname === 'www.zylo-buylo.com') {
     const url = request.nextUrl.clone();

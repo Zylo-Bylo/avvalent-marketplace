@@ -17,10 +17,13 @@ declare global {
   var prisma: PrismaClient | undefined;
 }
 
-function createPrismaClient() {
+function createPrismaClient(catalogSchema?: string) {
   if (databaseUrl.startsWith('postgresql://') || databaseUrl.startsWith('postgres://')) {
     return new PrismaClient({
-      adapter: new PrismaPg(isGuardedPreview(process.env) ? previewPostgresOptions(databaseUrl) : { connectionString: databaseUrl }),
+      adapter: new PrismaPg(
+        isGuardedPreview(process.env) ? previewPostgresOptions(databaseUrl) : { connectionString: databaseUrl },
+        catalogSchema ? { schema: catalogSchema } : undefined,
+      ),
     });
   }
 
@@ -32,9 +35,10 @@ function createPrismaClient() {
 }
 
 function createPreviewClient() {
-  try { runtimeBinding(process.env); }
+  let binding: ReturnType<typeof runtimeBinding>;
+  try { binding = runtimeBinding(process.env); }
   catch { return disabledBuildDatabase('PREVIEW_BINDING_UNVERIFIED'); }
-  return guardPreviewPrisma(createPrismaClient(), assertPreviewDataAccess);
+  return guardPreviewPrisma(createPrismaClient(binding.catalogAcceptanceSchema), assertPreviewDataAccess);
 }
 
 export const prisma = process.env.ZYLO_PREVIEW_BUILD === '1'

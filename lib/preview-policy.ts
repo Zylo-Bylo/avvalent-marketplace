@@ -3,6 +3,8 @@ import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 type Environment = Record<string, string | undefined>;
 export const PREVIEW_POLICY = 'zylo-preview-guard-v1';
 export const STAGING_REFERENCE = 'tltcnxuhrqweyxpxjdtd';
+export const CATALOG_ACCEPTANCE_SCHEMA = 'zylo_catalog_acceptance';
+export const CATALOG_ACCEPTANCE_ROLE = 'zylo_catalog_acceptance_writer';
 const PRODUCTION_REFERENCE = 'uvembydjrayvnrooyywl';
 const TEAM = 'team_u65NXxpRF4RdmU2jgzLMTlnm';
 const PROJECT = 'prj_KYyr0ldIdiNLThhyCVq1jDAQRfxY';
@@ -159,10 +161,20 @@ export function runtimeBinding(env: Environment) {
     serviceRoleClaim: projectClaim(env.SUPABASE_SERVICE_ROLE_KEY, 'service_role', env),
     anonymousClaim: projectClaim(env.NEXT_PUBLIC_SUPABASE_ANON_KEY, 'anon', env),
   };
+  const catalogSchema = env.ZYLO_PREVIEW_CATALOG_SCHEMA;
+  const catalogUser = `${CATALOG_ACCEPTANCE_ROLE}.${STAGING_REFERENCE}`;
+  if (catalogSchema !== undefined || identity.database.username === catalogUser || identity.directDatabase.username === catalogUser) {
+    requireValue(catalogSchema === CATALOG_ACCEPTANCE_SCHEMA && opaqueKeyProof(env));
+    const claims = JSON.parse(Buffer.from(env.ZYLO_PREVIEW_KEY_BINDING_PROOF!.split('.')[0], 'base64url').toString('utf8'));
+    requireValue(claims.catalogAcceptanceSchema === catalogSchema &&
+      identity.database.username === catalogUser && identity.directDatabase.username === catalogUser &&
+      identity.database.port === 5432 && identity.directDatabase.port === 5432);
+  }
   const evidence = {
     policy: PREVIEW_POLICY, deploymentId: env.VERCEL_DEPLOYMENT_ID!, sourceCommit: env.ZYLO_PREVIEW_SOURCE_COMMIT!,
     team: TEAM, project: PROJECT, environment: 'preview', hostname: env.VERCEL_URL!, identity,
     verdict: 'STAGING_MATCH', productionExclusion: 'PRODUCTION_EXCLUDED', credentialAuthentication: 'NOT_TESTED',
+    ...(catalogSchema ? { catalogAcceptanceSchema: catalogSchema } : {}),
   };
   // Only non-secret identities are fingerprinted. Never hash passwords/tokens.
   return { ...evidence, fingerprint: createHash('sha256').update(JSON.stringify(evidence)).digest('hex') };
@@ -231,7 +243,9 @@ export function admittedRequest(ticket: string | null, env: Environment, now = D
     const provided = Buffer.from(signature, 'base64url');
     if (provided.length !== expected.length || !timingSafeEqual(provided, expected)) return false;
     const claims: Admission = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
-    return (claims.access === undefined || claims.access === 'read-only') && claims.policy === PREVIEW_POLICY && claims.deploymentId === binding.deploymentId &&
+    const accessAllowed = claims.access === 'read-only' ||
+      (claims.access === undefined && !binding.catalogAcceptanceSchema);
+    return accessAllowed && claims.policy === PREVIEW_POLICY && claims.deploymentId === binding.deploymentId &&
       claims.fingerprint === binding.fingerprint && Number.isSafeInteger(claims.expiresAt) &&
       claims.expiresAt > now && claims.expiresAt <= now + 15 * 60 * 1000;
   } catch { return false; }

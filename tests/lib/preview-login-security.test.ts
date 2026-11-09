@@ -76,14 +76,14 @@ it('retains failed-login lockout and revokes grants after errors',async()=>{
 });
 
 const host='zylo-buylo-synthetic.vercel.app',ref='tltcnxuhrqweyxpxjdtd',key='a'.repeat(64);
-function fixture(loginApproved=true, emails:unknown=['owner@example.test'], productImageTest?: unknown) {
+function fixture(loginApproved=true, emails:unknown=['owner@example.test'], productImageTest?: unknown, catalogAcceptanceSchema?: string) {
  const e={VERCEL_ENV:'preview',ZYLO_PREVIEW_GUARD:'1',VERCEL_URL:host,VERCEL_PROJECT_ID:'prj_KYyr0ldIdiNLThhyCVq1jDAQRfxY',VERCEL_DEPLOYMENT_ID:'dpl_synthetic',
   ZYLO_PREVIEW_TEAM_ID:'team_u65NXxpRF4RdmU2jgzLMTlnm',ZYLO_PREVIEW_SOURCE_COMMIT:'8'.repeat(40),ZYLO_PREVIEW_ATTESTATION_KEY:key,
   DATABASE_URL:`postgresql://postgres.${ref}:synthetic@aws-1-ap-south-1.pooler.supabase.com:6543/postgres?sslmode=verify-full`,
   DIRECT_DATABASE_URL:`postgresql://postgres.${ref}:synthetic@aws-1-ap-south-1.pooler.supabase.com:5432/postgres?sslmode=verify-full`,
   SUPABASE_URL:`https://${ref}.supabase.co`,NEXT_PUBLIC_SUPABASE_URL:`https://${ref}.supabase.co`,SUPABASE_SERVICE_ROLE_KEY:'sb_secret_synthetic',NEXT_PUBLIC_SUPABASE_ANON_KEY:'sb_publishable_synthetic',JWT_SECRET:'d'.repeat(64),ZYLO_PREVIEW_KEY_BINDING_PROOF:''};
  const body=Buffer.from(JSON.stringify({project:ref,team:e.ZYLO_PREVIEW_TEAM_ID,appProject:e.VERCEL_PROJECT_ID,sourceCommit:e.ZYLO_PREVIEW_SOURCE_COMMIT,
-  method:'STAGING_AUTH_SETTINGS_200',expiresAt:Date.now()+60*60000,browserReadOnlyApproved:true,browserLoginApproved:loginApproved,loginEmails:emails,productImageTest})).toString('base64url');
+  method:'STAGING_AUTH_SETTINGS_200',expiresAt:Date.now()+60*60000,browserReadOnlyApproved:true,browserLoginApproved:loginApproved,loginEmails:emails,productImageTest,catalogAcceptanceSchema})).toString('base64url');
  const hmac=createHmac('sha256',key).update(body).update('\0').update(e.SUPABASE_SERVICE_ROLE_KEY).update('\0').update(e.NEXT_PUBLIC_SUPABASE_ANON_KEY);
  if(loginApproved)hmac.update('\0').update(e.JWT_SECRET);
  e.ZYLO_PREVIEW_KEY_BINDING_PROOF=body+'.'+hmac.digest('base64url');
@@ -96,6 +96,30 @@ it('view-only approval never enables login and account allowlist is mandatory',(
  for(const emails of [null,[],['OWNER@example.test'],['bad'],Array(11).fill('owner@example.test')])expect(ownerApprovedBrowserLogin(fixture(true,emails))).toBe(false);
  const e=fixture();expect(approvedPreviewLoginEmail('owner@example.test',e)).toBe(true);expect(approvedPreviewLoginEmail('other@example.test',e)).toBe(false);
  expect(ownerApprovedBrowserLogin({...e,JWT_SECRET:'e'.repeat(64)})).toBe(false);
+});
+
+it('binds the acceptance schema to its signed scope and role and blocks ordinary catalog paths', () => {
+ const schema = 'zylo_catalog_acceptance';
+ const base = fixture(true, ['vendor.staging@zylo-buylo.com'], undefined, schema);
+ const isolatedUrl = base.DIRECT_DATABASE_URL.replace('postgres.', 'zylo_catalog_acceptance_writer.');
+ const env = {...base, DATABASE_URL:isolatedUrl, DIRECT_DATABASE_URL:isolatedUrl, ZYLO_PREVIEW_CATALOG_SCHEMA:schema};
+ expect(runtimeBinding(env).catalogAcceptanceSchema).toBe(schema);
+ expect(() => runtimeBinding({...env, ZYLO_PREVIEW_CATALOG_SCHEMA:undefined})).toThrow();
+ expect(() => runtimeBinding({...env, ZYLO_PREVIEW_CATALOG_SCHEMA:'public'})).toThrow();
+ expect(() => runtimeBinding({...env, DATABASE_URL:base.DATABASE_URL})).toThrow();
+ expect(() => runtimeBinding({...env, ZYLO_PREVIEW_KEY_BINDING_PROOF:fixture().ZYLO_PREVIEW_KEY_BINDING_PROOF})).toThrow();
+ for (const [name,value] of Object.entries(env)) vi.stubEnv(name,value);
+ const binding = runtimeBinding(env);
+ const cookie = PREVIEW_COOKIE+'='+signAdmission({policy:binding.policy,deploymentId:binding.deploymentId,fingerprint:binding.fingerprint,
+  expiresAt:Date.now()+60_000,access:'read-only'},key);
+ for (const pathname of ['/products','/products/id','/api/products','/api/products/id','/api/products/slug/test',
+  '/api/vendors/vendor/shop','/api/orders/create','/api/admin/products','/api/vendor/inventory','/shop/vendor']) {
+  expect(proxy(new NextRequest(`https://${host}${pathname}`,{headers:{cookie}})).status).toBe(404);
+ }
+ expect(proxy(new NextRequest(`https://${host}/api/vendor/products`,{headers:{cookie}})).headers.get('x-middleware-next')).toBe('1');
+ const legacyTicket = signAdmission({policy:binding.policy,deploymentId:binding.deploymentId,fingerprint:binding.fingerprint,
+  expiresAt:Date.now()+60_000},key);
+ expect(proxy(new NextRequest(`https://${host}/api/vendor/products`,{headers:{'x-zylo-preview-admission':legacyTicket}})).status).toBe(503);
 });
 it('only same-origin JSON login passes with bound admission and explicit signed login approval',()=>{
  const e=fixture();for(const [k,v] of Object.entries(e))vi.stubEnv(k,v);
