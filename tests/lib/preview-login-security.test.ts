@@ -1,9 +1,15 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
-import { createHmac } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { consumePreviewLoginSecurityWrite, withPreviewLoginSecurityWrite } from '../../lib/preview-login-security';
 import { approvedPreviewLoginEmail, ownerApprovedBrowserLogin, runtimeBinding, signAdmission, PREVIEW_COOKIE } from '../../lib/preview-policy';
 import { proxy } from '../../proxy';
+import { POST as uploadTestImage } from '../../app/api/internal/preview-product-image/route';
+
+const vendorSession = vi.hoisted(() => vi.fn());
+const findVendor = vi.hoisted(() => vi.fn());
+vi.mock('../../lib/session-cookies', () => ({ getAuthSession: vendorSession }));
+vi.mock('../../lib/prisma', () => ({ prisma: { user: { findUnique: findVendor } } }));
 
 const userId='synthetic-user', args={where:{id:userId},data:{failedLoginAttempts:0,lockedUntil:null}};
 it('security writes need an active one-use scoped grant',async()=>{
@@ -13,6 +19,41 @@ it('security writes need an active one-use scoped grant',async()=>{
   expect(consumePreviewLoginSecurityWrite('User','update',args)).toBe(false);
  });
  expect(consumePreviewLoginSecurityWrite('User','update',args)).toBe(false);
+});
+
+it('admits only the fixed image and uses one non-overwriting Staging object request', async () => {
+ const capability = 'f'.repeat(64);
+ const email = 'vendor.staging@zylo-buylo.com';
+ const proof = { capabilitySha256: createHash('sha256').update(capability).digest('hex'), expiresAt: Date.now() + 60_000 };
+ const e = fixture(true, [email], proof);
+ for (const [name, value] of Object.entries(e)) vi.stubEnv(name, value);
+ const binding = runtimeBinding(e);
+ const cookie = PREVIEW_COOKIE + '=' + signAdmission({ policy:binding.policy, deploymentId:binding.deploymentId,
+  fingerprint:binding.fingerprint, expiresAt:Date.now()+60_000, access:'read-only' }, key);
+ const fixtureBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAFklEQVR4nGNwDLhDEmIY1TCqYfhqAABwwm0Q4QiYCgAAAABJRU5ErkJggg==', 'base64');
+ const url = `https://${host}/api/internal/preview-product-image`;
+ const request = (body: Uint8Array, authorization = capability, target = url) => new NextRequest(target, {
+  method: 'POST', headers: { cookie, origin: `https://${host}`, 'content-type':'image/png', 'x-zylo-product-image-test':authorization },
+  body: new Uint8Array(body),
+ });
+ expect(proxy(request(fixtureBytes, '')).status).toBe(503);
+ expect(proxy(request(fixtureBytes, capability, `https://${host}/api/products/create`)).status).toBe(503);
+ expect(proxy(request(fixtureBytes)).headers.get('x-middleware-next')).toBe('1');
+ vendorSession.mockResolvedValue({ role:'VENDOR', userId:'synthetic' });
+ findVendor.mockResolvedValue({ role:'VENDOR', email:'wrong@example.test', emailVerified:true, vendorProfile:{status:'APPROVED'} });
+ expect((await uploadTestImage(request(fixtureBytes))).status).toBe(403);
+ findVendor.mockResolvedValue({ role:'VENDOR', email, emailVerified:true, vendorProfile:{status:'APPROVED'} });
+ expect((await uploadTestImage(request(new Uint8Array([1])))).status).toBe(400);
+ expect(fetch).not.toHaveBeenCalled();
+ vi.mocked(fetch).mockResolvedValueOnce(new Response(null, {status:200}));
+ expect((await uploadTestImage(request(fixtureBytes))).status).toBe(200);
+ expect(fetch).toHaveBeenCalledOnce();
+ const [destination, options] = vi.mocked(fetch).mock.calls[0];
+ expect(destination).toBe(`https://${ref}.supabase.co/storage/v1/object/zylo-buylo-uploads/preview-image-test/dpl_synthetic/synthetic.png`);
+ expect(options?.method).toBe('POST');
+ expect(new Headers(options?.headers).get('x-upsert')).toBe('false');
+ vi.stubEnv('ZYLO_PREVIEW_KEY_BINDING_PROOF', fixture(true, [email], {...proof, expiresAt:Date.now()-1000}).ZYLO_PREVIEW_KEY_BINDING_PROOF);
+ expect(proxy(request(fixtureBytes)).status).toBe(503);
 });
 it.each([
  ['Product','update',args], ['User','updateMany',args], [undefined,'$executeRaw',args],
@@ -35,14 +76,14 @@ it('retains failed-login lockout and revokes grants after errors',async()=>{
 });
 
 const host='zylo-buylo-synthetic.vercel.app',ref='tltcnxuhrqweyxpxjdtd',key='a'.repeat(64);
-function fixture(loginApproved=true, emails:unknown=['owner@example.test']) {
+function fixture(loginApproved=true, emails:unknown=['owner@example.test'], productImageTest?: unknown) {
  const e={VERCEL_ENV:'preview',ZYLO_PREVIEW_GUARD:'1',VERCEL_URL:host,VERCEL_PROJECT_ID:'prj_KYyr0ldIdiNLThhyCVq1jDAQRfxY',VERCEL_DEPLOYMENT_ID:'dpl_synthetic',
   ZYLO_PREVIEW_TEAM_ID:'team_u65NXxpRF4RdmU2jgzLMTlnm',ZYLO_PREVIEW_SOURCE_COMMIT:'8'.repeat(40),ZYLO_PREVIEW_ATTESTATION_KEY:key,
   DATABASE_URL:`postgresql://postgres.${ref}:synthetic@aws-1-ap-south-1.pooler.supabase.com:6543/postgres?sslmode=verify-full`,
   DIRECT_DATABASE_URL:`postgresql://postgres.${ref}:synthetic@aws-1-ap-south-1.pooler.supabase.com:5432/postgres?sslmode=verify-full`,
   SUPABASE_URL:`https://${ref}.supabase.co`,NEXT_PUBLIC_SUPABASE_URL:`https://${ref}.supabase.co`,SUPABASE_SERVICE_ROLE_KEY:'sb_secret_synthetic',NEXT_PUBLIC_SUPABASE_ANON_KEY:'sb_publishable_synthetic',JWT_SECRET:'d'.repeat(64),ZYLO_PREVIEW_KEY_BINDING_PROOF:''};
  const body=Buffer.from(JSON.stringify({project:ref,team:e.ZYLO_PREVIEW_TEAM_ID,appProject:e.VERCEL_PROJECT_ID,sourceCommit:e.ZYLO_PREVIEW_SOURCE_COMMIT,
-  method:'STAGING_AUTH_SETTINGS_200',expiresAt:Date.now()+60*60000,browserReadOnlyApproved:true,browserLoginApproved:loginApproved,loginEmails:emails})).toString('base64url');
+  method:'STAGING_AUTH_SETTINGS_200',expiresAt:Date.now()+60*60000,browserReadOnlyApproved:true,browserLoginApproved:loginApproved,loginEmails:emails,productImageTest})).toString('base64url');
  const hmac=createHmac('sha256',key).update(body).update('\0').update(e.SUPABASE_SERVICE_ROLE_KEY).update('\0').update(e.NEXT_PUBLIC_SUPABASE_ANON_KEY);
  if(loginApproved)hmac.update('\0').update(e.JWT_SECRET);
  e.ZYLO_PREVIEW_KEY_BINDING_PROOF=body+'.'+hmac.digest('base64url');

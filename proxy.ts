@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { previewDecision, admissionFromHeaders, ownerApprovedBrowserView, ownerApprovedBrowserLogin, PREVIEW_ACCESS_PATH, readOnlyAdmission } from './lib/preview-policy';
+import { previewDecision, admissionFromHeaders, ownerApprovedBrowserView, ownerApprovedBrowserLogin, PREVIEW_ACCESS_PATH, readOnlyAdmission, approvedProductImageTest, PREVIEW_PRODUCT_IMAGE_PATH } from './lib/preview-policy';
 
 export function proxy(request: NextRequest) {
   const decision = previewDecision(request.nextUrl.pathname, request.method, request.nextUrl.hostname,
@@ -11,7 +11,9 @@ export function proxy(request: NextRequest) {
     request.nextUrl.pathname === '/api/auth/login' && ownerApprovedBrowserLogin(process.env) &&
     request.headers.get('origin') === `https://${process.env.VERCEL_URL}` &&
     request.headers.get('content-type')?.split(';')[0].trim().toLowerCase() === 'application/json';
-  if (decision === 'BLOCK' || browserWrite && !approvedLogin) {
+  const approvedImageTest = decision === 'PASS' && request.nextUrl.pathname === PREVIEW_PRODUCT_IMAGE_PATH &&
+    approvedProductImageTest(request, process.env);
+  if (decision === 'BLOCK' || browserWrite && !approvedLogin && !approvedImageTest) {
     if (decision === 'BLOCK' && request.method === 'GET' && !request.nextUrl.pathname.startsWith('/api/') &&
       !request.nextUrl.pathname.startsWith('/_next/') && request.nextUrl.hostname === process.env.VERCEL_URL &&
       ownerApprovedBrowserView(process.env)) {

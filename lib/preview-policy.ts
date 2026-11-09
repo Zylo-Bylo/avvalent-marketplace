@@ -9,6 +9,7 @@ const PROJECT = 'prj_KYyr0ldIdiNLThhyCVq1jDAQRfxY';
 const ATTESTATION_PATH = '/api/internal/preview-binding';
 export { ATTESTATION_PATH };
 export const PREVIEW_ACCESS_PATH = '/api/internal/preview-access';
+export const PREVIEW_PRODUCT_IMAGE_PATH = '/api/internal/preview-product-image';
 export const PREVIEW_COOKIE = '__Host-zylo-preview-admission';
 export function admissionFromHeaders(incoming: { get(name: string): string | null }) {
   const explicit = incoming.get('x-zylo-preview-admission');
@@ -76,6 +77,21 @@ export function approvedPreviewLoginEmail(email: string, env: Environment) {
   if (!ownerApprovedBrowserLogin(env)) return false;
   const claims = JSON.parse(Buffer.from(env.ZYLO_PREVIEW_KEY_BINDING_PROOF!.split('.')[0], 'base64url').toString('utf8'));
   return claims.loginEmails.includes(email);
+}
+
+export function approvedProductImageTest(request: Request, env: Environment) {
+  if (!ownerApprovedBrowserLogin(env) || request.method !== 'POST' ||
+      request.headers.get('origin') !== `https://${env.VERCEL_URL}` ||
+      request.headers.get('content-type') !== 'image/png' ||
+      !admittedRequest(admissionFromHeaders(request.headers), env) ||
+      !readOnlyAdmission(admissionFromHeaders(request.headers))) return false;
+  const capability = request.headers.get('x-zylo-product-image-test') || '';
+  if (!/^[a-f0-9]{64}$/.test(capability)) return false;
+  const claims = JSON.parse(Buffer.from(env.ZYLO_PREVIEW_KEY_BINDING_PROOF!.split('.')[0], 'base64url').toString('utf8'));
+  const test = claims.productImageTest;
+  if (!Number.isSafeInteger(test?.expiresAt) || test.expiresAt <= Date.now() ||
+      test.expiresAt > Date.now() + 6 * 60_000 || !/^[a-f0-9]{64}$/.test(test.capabilitySha256 || '')) return false;
+  return timingSafeEqual(createHash('sha256').update(capability).digest(), Buffer.from(test.capabilitySha256, 'hex'));
 }
 
 function projectClaim(key: string | undefined, role: string, env?: Environment) {

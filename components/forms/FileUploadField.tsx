@@ -47,6 +47,26 @@ export default function FileUploadField({
     setMessage("");
 
     try {
+      if (process.env.NEXT_PUBLIC_ZYLO_PREVIEW_GUARD === "1" && purpose === "product") {
+        const response = await fetch("/api/internal/preview-product-image", {
+          method: "POST",
+          headers: { "Content-Type": file.type },
+          body: file,
+        });
+        if (!response.ok) {
+          setMessage(await readError(response, "Preview image test failed."));
+          return;
+        }
+        const result = (await response.json()) as { url?: string };
+        if (!result.url) {
+          setMessage("Preview image response is invalid.");
+          return;
+        }
+        onUploaded(result.url);
+        setMessage("Uploaded");
+        if (inputRef.current) inputRef.current.value = "";
+        return;
+      }
       const signResponse = await fetch("/api/uploads/sign", {
         method: "POST",
         headers: {
