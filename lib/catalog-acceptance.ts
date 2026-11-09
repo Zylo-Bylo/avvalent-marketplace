@@ -1,13 +1,13 @@
 import type { Prisma } from '@prisma/client';
-import { CATALOG_ACCEPTANCE_EMAIL, CATALOG_ACCEPTANCE_RUN, STAGING_REFERENCE, catalogAcceptanceOperation } from './preview-policy';
+import { CATALOG_ACCEPTANCE_EMAIL, CATALOG_ACCEPTANCE_RUN, catalogAcceptanceOperation } from './preview-policy';
+import { ACCEPTANCE_IMAGE_PATH } from './acceptance-target';
 
 export const acceptanceSku = 'ZB-STG-AT-300-20261109-A';
 export const acceptanceVariantSku = `${acceptanceSku}-PACK`;
 export const acceptanceName = '[STAGING TEST ZB-AT-300-A] Synthetic Shampoo 300 mL';
 export const acceptanceCategory = 'stg_demo_cat_beauty';
 export const acceptanceSubcategory = 'stg_demo_sub_beauty_haircare';
-export const acceptanceObject = `zylo-buylo-uploads/preview-catalog-test/${CATALOG_ACCEPTANCE_RUN}/synthetic.png`;
-export const acceptanceImage = `https://${STAGING_REFERENCE}.supabase.co/storage/v1/object/public/${acceptanceObject}`;
+export const acceptanceImage = ACCEPTANCE_IMAGE_PATH;
 export const acceptanceDenied = 'CATALOG_ACCEPTANCE_DENIED';
 
 type Session = { userId: string; role: string | null };

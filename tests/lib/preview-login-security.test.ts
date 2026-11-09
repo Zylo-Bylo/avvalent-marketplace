@@ -5,6 +5,8 @@ import { consumePreviewLoginSecurityWrite, withPreviewLoginSecurityWrite } from 
 import { approvedPreviewLoginEmail, ownerApprovedBrowserLogin, runtimeBinding, signAdmission, PREVIEW_COOKIE } from '../../lib/preview-policy';
 import { proxy } from '../../proxy';
 import { POST as uploadTestImage } from '../../app/api/internal/preview-product-image/route';
+import { dedicatedAcceptanceFixture } from '../helpers/dedicated-acceptance';
+import { acceptancePostgresOptions } from '../../lib/preview-postgres';
 
 const vendorSession = vi.hoisted(() => vi.fn());
 const findVendor = vi.hoisted(() => vi.fn());
@@ -102,12 +104,33 @@ it('binds the acceptance schema to its signed scope and role and blocks ordinary
  const schema = 'zylo_catalog_acceptance';
  const base = fixture(true, ['vendor.staging@zylo-buylo.com'], undefined, schema);
  const isolatedUrl = base.DIRECT_DATABASE_URL.replace('postgres.', 'zylo_catalog_acceptance_writer.');
- const env = {...base, DATABASE_URL:isolatedUrl, DIRECT_DATABASE_URL:isolatedUrl, ZYLO_PREVIEW_CATALOG_SCHEMA:schema};
+ const {env,sign}=dedicatedAcceptanceFixture();
  expect(runtimeBinding(env).catalogAcceptanceSchema).toBe(schema);
+ const dbHost=runtimeBinding(env).identity.database.host;
+ const tls=acceptancePostgresOptions(env.DATABASE_URL,dbHost,env.ZYLO_ACCEPTANCE_DB_CA_PEM);
+ expect(tls.ssl).toMatchObject({servername:dbHost,minVersion:'TLSv1.2'});
+ expect(tls.ssl).not.toHaveProperty('rejectUnauthorized');
+ expect(new URL(tls.connectionString).search).toBe('');
  expect(() => runtimeBinding({...env, ZYLO_PREVIEW_CATALOG_SCHEMA:undefined})).toThrow();
  expect(() => runtimeBinding({...env, ZYLO_PREVIEW_CATALOG_SCHEMA:'public'})).toThrow();
  expect(() => runtimeBinding({...env, DATABASE_URL:base.DATABASE_URL})).toThrow();
  expect(() => runtimeBinding({...env, ZYLO_PREVIEW_KEY_BINDING_PROOF:fixture().ZYLO_PREVIEW_KEY_BINDING_PROOF})).toThrow();
+ expect(() => runtimeBinding({...base,DATABASE_URL:isolatedUrl,DIRECT_DATABASE_URL:isolatedUrl,ZYLO_PREVIEW_CATALOG_SCHEMA:schema})).toThrow();
+ const reject=(overrides:Record<string,string|undefined>)=>expect(()=>runtimeBinding(sign({...env,...overrides}))).toThrow();
+ reject({DATABASE_URL:undefined});
+ reject({DATABASE_URL:env.DATABASE_URL.replace('/zylo_acceptance_300_a','/postgres')});
+ reject({DATABASE_URL:env.DATABASE_URL.replace(':5432',':6543')});
+ reject({SUPABASE_SERVICE_ROLE_KEY:'sb_secret_shared_staging'});
+ reject({SUPABASE_URL:`https://${ref}.supabase.co`});
+ reject({PGPASSWORD:'synthetic-fallback'});
+ reject({ZYLO_ACCEPTANCE_STORAGE_PUT_URL:undefined});
+ reject({ZYLO_ACCEPTANCE_STORAGE_PUT_URL:env.ZYLO_ACCEPTANCE_STORAGE_PUT_URL.replace('123456789012','123456789013')});
+ reject({ZYLO_ACCEPTANCE_STORAGE_GET_URL:`https://${ref}.supabase.co/storage/v1/object/private/synthetic.png`});
+ reject({ZYLO_ACCEPTANCE_STORAGE_GET_URL:'https://uvembydjrayvnrooyywl.supabase.co/storage/v1/object/private/synthetic.png'});
+ reject({ZYLO_ACCEPTANCE_STORAGE_GET_URL:env.ZYLO_ACCEPTANCE_STORAGE_GET_URL.replace('synthetic.png','other.png')});
+ reject({ZYLO_ACCEPTANCE_STORAGE_PUT_URL:env.ZYLO_ACCEPTANCE_STORAGE_GET_URL});
+ reject({DATABASE_URL:env.DATABASE_URL.replace('synthetic@','uvembydjrayvnrooyywl@')});
+ expect(() => runtimeBinding({...base,NEXT_PUBLIC_ZYLO_ACCEPTANCE_ONLY:'1'})).toThrow();
  for (const [name,value] of Object.entries(env)) vi.stubEnv(name,value);
  const binding = runtimeBinding(env);
  const cookie = PREVIEW_COOKIE+'='+signAdmission({policy:binding.policy,deploymentId:binding.deploymentId,fingerprint:binding.fingerprint,

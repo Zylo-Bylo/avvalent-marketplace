@@ -1,10 +1,11 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { ACCEPTANCE_EMAIL, ACCEPTANCE_ROLE, ACCEPTANCE_RUN, ACCEPTANCE_SCHEMA, dedicatedAcceptanceTarget, isDedicatedAcceptance } from './acceptance-target';
 
 type Environment = Record<string, string | undefined>;
 export const PREVIEW_POLICY = 'zylo-preview-guard-v1';
 export const STAGING_REFERENCE = 'tltcnxuhrqweyxpxjdtd';
-export const CATALOG_ACCEPTANCE_SCHEMA = 'zylo_catalog_acceptance';
-export const CATALOG_ACCEPTANCE_ROLE = 'zylo_catalog_acceptance_writer';
+export const CATALOG_ACCEPTANCE_SCHEMA = ACCEPTANCE_SCHEMA;
+export const CATALOG_ACCEPTANCE_ROLE = ACCEPTANCE_ROLE;
 const PRODUCTION_REFERENCE = 'uvembydjrayvnrooyywl';
 const TEAM = 'team_u65NXxpRF4RdmU2jgzLMTlnm';
 const PROJECT = 'prj_KYyr0ldIdiNLThhyCVq1jDAQRfxY';
@@ -13,8 +14,8 @@ export { ATTESTATION_PATH };
 export const PREVIEW_ACCESS_PATH = '/api/internal/preview-access';
 export const PREVIEW_PRODUCT_IMAGE_PATH = '/api/internal/preview-product-image';
 export const CATALOG_ACCEPTANCE_SAVE_PATH = '/api/products/create';
-export const CATALOG_ACCEPTANCE_RUN = 'zb-stg-at-300-20261109-a';
-export const CATALOG_ACCEPTANCE_EMAIL = 'vendor.staging@zylo-buylo.com';
+export const CATALOG_ACCEPTANCE_RUN = ACCEPTANCE_RUN;
+export const CATALOG_ACCEPTANCE_EMAIL = ACCEPTANCE_EMAIL;
 
 export function catalogAcceptanceOperation(request: Request, env: Environment) {
   try {
@@ -53,7 +54,7 @@ export function admissionFromHeaders(incoming: { get(name: string): string | nul
 const buildPinnedQuarantine = process.env.NEXT_PUBLIC_ZYLO_PREVIEW_GUARD === '1';
 
 export function isGuardedPreview(env: Environment) {
-  return buildPinnedQuarantine || env.NEXT_PUBLIC_ZYLO_PREVIEW_GUARD === '1' || env.VERCEL_ENV === 'preview' || env.ZYLO_PREVIEW_GUARD === '1' ||
+  return buildPinnedQuarantine || isDedicatedAcceptance(env) || env.NEXT_PUBLIC_ZYLO_PREVIEW_GUARD === '1' || env.VERCEL_ENV === 'preview' || env.ZYLO_PREVIEW_GUARD === '1' ||
     (env.VERCEL === '1' && env.VERCEL_ENV !== 'production');
 }
 
@@ -81,7 +82,7 @@ function opaqueKeyProof(env: Environment) {
 
 export function ownerApprovedBrowserView(env: Environment) {
   try {
-    if (!opaqueKeyProof(env)) return false;
+    if (!isDedicatedAcceptance(env) && !opaqueKeyProof(env)) return false;
     const body = env.ZYLO_PREVIEW_KEY_BINDING_PROOF!.split('.')[0];
     const claims = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
     if (claims.browserReadOnlyApproved !== true) return false;
@@ -109,7 +110,7 @@ export function approvedPreviewLoginEmail(email: string, env: Environment) {
 }
 
 export function approvedProductImageTest(request: Request, env: Environment) {
-  if (!ownerApprovedBrowserLogin(env) || request.method !== 'POST' ||
+  if (isDedicatedAcceptance(env) || !ownerApprovedBrowserLogin(env) || request.method !== 'POST' ||
       request.headers.get('origin') !== `https://${env.VERCEL_URL}` ||
       request.headers.get('content-type') !== 'image/png' ||
       !admittedRequest(admissionFromHeaders(request.headers), env) ||
@@ -174,6 +175,15 @@ export function runtimeBinding(env: Environment) {
   requireValue(/^dpl_[A-Za-z0-9]+$/.test(env.VERCEL_DEPLOYMENT_ID || ''));
   requireValue(/^[a-f0-9]{40}$/.test(env.ZYLO_PREVIEW_SOURCE_COMMIT || ''));
   requireValue(/^[a-z0-9-]+\.vercel\.app$/.test(env.VERCEL_URL || ''));
+  const context = {policy:PREVIEW_POLICY,deploymentId:env.VERCEL_DEPLOYMENT_ID!,sourceCommit:env.ZYLO_PREVIEW_SOURCE_COMMIT!,
+    team:TEAM,project:PROJECT,environment:'preview',hostname:env.VERCEL_URL!,productionExclusion:'PRODUCTION_EXCLUDED',credentialAuthentication:'NOT_TESTED'};
+  if (isDedicatedAcceptance(env)) {
+    const target = dedicatedAcceptanceTarget(env,TEAM,PROJECT,signingKey(env));
+    const evidence = {...context,verdict:'DEDICATED_ACCEPTANCE_MATCH',catalogAcceptanceSchema:CATALOG_ACCEPTANCE_SCHEMA,
+      sharedStagingExclusion:'SHARED_STAGING_EXCLUDED',run:CATALOG_ACCEPTANCE_RUN,awsAccount:target.awsAccount,
+      identity:{database:target.database,directDatabase:target.directDatabase,storage:target.storage,caSHA256:target.caSHA256}};
+    return {...evidence,fingerprint:createHash('sha256').update(JSON.stringify(evidence)).digest('hex')};
+  }
   for (const [key, value] of Object.entries(env)) {
     if (/DATABASE|SUPABASE|POSTGRES/.test(key) && value) {
       requireValue(!value.toLowerCase().includes(PRODUCTION_REFERENCE));
@@ -188,20 +198,13 @@ export function runtimeBinding(env: Environment) {
     serviceRoleClaim: projectClaim(env.SUPABASE_SERVICE_ROLE_KEY, 'service_role', env),
     anonymousClaim: projectClaim(env.NEXT_PUBLIC_SUPABASE_ANON_KEY, 'anon', env),
   };
-  const catalogSchema = env.ZYLO_PREVIEW_CATALOG_SCHEMA;
   const catalogUser = `${CATALOG_ACCEPTANCE_ROLE}.${STAGING_REFERENCE}`;
-  if (catalogSchema !== undefined || identity.database.username === catalogUser || identity.directDatabase.username === catalogUser) {
-    requireValue(catalogSchema === CATALOG_ACCEPTANCE_SCHEMA && opaqueKeyProof(env));
-    const claims = JSON.parse(Buffer.from(env.ZYLO_PREVIEW_KEY_BINDING_PROOF!.split('.')[0], 'base64url').toString('utf8'));
-    requireValue(claims.catalogAcceptanceSchema === catalogSchema &&
-      identity.database.username === catalogUser && identity.directDatabase.username === catalogUser &&
-      identity.database.port === 5432 && identity.directDatabase.port === 5432);
-  }
+  requireValue(identity.database.username !== catalogUser && identity.directDatabase.username !== catalogUser);
   const evidence = {
     policy: PREVIEW_POLICY, deploymentId: env.VERCEL_DEPLOYMENT_ID!, sourceCommit: env.ZYLO_PREVIEW_SOURCE_COMMIT!,
     team: TEAM, project: PROJECT, environment: 'preview', hostname: env.VERCEL_URL!, identity,
     verdict: 'STAGING_MATCH', productionExclusion: 'PRODUCTION_EXCLUDED', credentialAuthentication: 'NOT_TESTED',
-    ...(catalogSchema ? { catalogAcceptanceSchema: catalogSchema } : {}),
+    catalogAcceptanceSchema: undefined,
   };
   // Only non-secret identities are fingerprinted. Never hash passwords/tokens.
   return { ...evidence, fingerprint: createHash('sha256').update(JSON.stringify(evidence)).digest('hex') };
@@ -209,6 +212,16 @@ export function runtimeBinding(env: Environment) {
 
 // Config-only diagnostics: use the same validators; return statuses, never values or exceptions.
 export function runtimeFieldStatus(env: Environment) {
+  if (isDedicatedAcceptance(env)) {
+    const names=['NEXT_PUBLIC_ZYLO_ACCEPTANCE_ONLY','ZYLO_PREVIEW_CATALOG_SCHEMA','ZYLO_PREVIEW_ATTESTATION_KEY',
+      'ZYLO_PREVIEW_KEY_BINDING_PROOF','DATABASE_URL','DIRECT_DATABASE_URL','ZYLO_ACCEPTANCE_DB_CA_PEM',
+      'ZYLO_ACCEPTANCE_STORAGE_PUT_URL','ZYLO_ACCEPTANCE_STORAGE_GET_URL'];
+    const fields=Object.fromEntries(names.map(name=>[name,{present:!!env[name],missing:!env[name],valid:null,expectedTargetMatch:null}]));
+    let allChecksPassed=false;
+    try { runtimeBinding(env); allChecksPassed=true; } catch { /* closed */ }
+    return {mode:'DEDICATED_ACCEPTANCE',fields,allChecksPassed,
+      productionExclusion:allChecksPassed?'PRODUCTION_EXCLUDED':'UNVERIFIED'};
+  }
   const checks: Record<string, (value: string | undefined) => unknown> = {
     VERCEL_ENV: v => requireValue(v === 'preview'), ZYLO_PREVIEW_GUARD: v => requireValue(v === '1'),
     ZYLO_PREVIEW_TEAM_ID: v => requireValue(v === TEAM), VERCEL_PROJECT_ID: v => requireValue(v === PROJECT),

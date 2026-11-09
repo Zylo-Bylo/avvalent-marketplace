@@ -1,5 +1,6 @@
 import { headers } from 'next/headers';
 import { admittedRequest, admissionFromHeaders, readOnlyAdmission, isGuardedPreview, STAGING_REFERENCE } from './preview-policy';
+import { isDedicatedAcceptance } from './acceptance-target';
 
 export async function assertPreviewDataAccess(): Promise<void | 'read-only'> {
   if (process.env.ZYLO_PREVIEW_BUILD === '1') throw new Error('PREVIEW_BUILD_DATA_ACCESS_DISABLED');
@@ -15,6 +16,7 @@ export async function assertPreviewDataAccess(): Promise<void | 'read-only'> {
 
 export async function guardedProviderFetch(input: RequestInfo | URL, init?: RequestInit) {
   const access = await assertPreviewDataAccess();
+  if (isDedicatedAcceptance(process.env)) throw new Error('PREVIEW_PROVIDER_DESTINATION_BLOCKED');
   const method = (init?.method || (input instanceof Request ? input.method : 'GET')).toUpperCase();
   if (access === 'read-only' && !['GET','HEAD'].includes(method)) throw new Error('PREVIEW_READ_ONLY_PROVIDER');
   if (isGuardedPreview(process.env)) {

@@ -12,7 +12,10 @@ export function inspectPrebuiltArtifact(directory) {
     if (!value || typeof value !== 'object') return;
     for (const [key, child] of Object.entries(value)) {
       if (['env', 'environment'].includes(key) && child && typeof child === 'object') {
-        if (Object.keys(child).some(name => runtimeOnly.has(name))) throw new Error('ARTIFACT_RUNTIME_ENV_OVERRIDE_REFUSED');
+        if (Object.keys(child).some(name => runtimeOnly.has(name)||name.startsWith('ZYLO_ACCEPTANCE_')||
+          ['JWT_SECRET','ZYLO_PREVIEW_KEY_BINDING_PROOF','ZYLO_PREVIEW_CATALOG_SCHEMA','NEXT_PUBLIC_ZYLO_ACCEPTANCE_ONLY'].includes(name))) {
+          throw new Error('ARTIFACT_RUNTIME_ENV_OVERRIDE_REFUSED');
+        }
       }
       json(child);
     }

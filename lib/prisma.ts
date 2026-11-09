@@ -2,12 +2,13 @@ import dotenv from 'dotenv';
 import { PrismaClient, type Prisma } from '@prisma/client';
 import { PrismaBetterSqlite3 } from '@prisma/adapter-better-sqlite3';
 import { PrismaPg } from '@prisma/adapter-pg';
-import { CATALOG_ACCEPTANCE_ROLE, CATALOG_ACCEPTANCE_SCHEMA, catalogAcceptanceOperation, isGuardedPreview, runtimeBinding } from './preview-policy';
+import { catalogAcceptanceOperation, isGuardedPreview, runtimeBinding } from './preview-policy';
+import { acceptanceDatabaseMatches } from './acceptance-target';
 import { assertPreviewDataAccess } from './preview-request';
 import { disabledBuildDatabase, guardPreviewPrisma } from './preview-prisma';
-import { previewPostgresOptions } from './preview-postgres';
+import { acceptancePostgresOptions, previewPostgresOptions } from './preview-postgres';
 
-if (process.env.ZYLO_PREVIEW_BUILD !== '1') dotenv.config({ path: '.env.local' });
+if (process.env.ZYLO_PREVIEW_BUILD !== '1' && !isGuardedPreview(process.env)) dotenv.config({ path: '.env.local' });
 
 const DEFAULT_SQLITE_URL = 'file:./dev.db';
 
@@ -17,12 +18,13 @@ declare global {
   var prisma: PrismaClient | undefined;
 }
 
-function createPrismaClient(catalogSchema?: string) {
+function createPrismaClient(binding?: ReturnType<typeof runtimeBinding>) {
   if (databaseUrl.startsWith('postgresql://') || databaseUrl.startsWith('postgres://')) {
     return new PrismaClient({
       adapter: new PrismaPg(
-        isGuardedPreview(process.env) ? previewPostgresOptions(databaseUrl) : { connectionString: databaseUrl },
-        catalogSchema ? { schema: catalogSchema } : undefined,
+        binding?.catalogAcceptanceSchema ? acceptancePostgresOptions(databaseUrl,binding.identity.database.host,process.env.ZYLO_ACCEPTANCE_DB_CA_PEM!) :
+          binding ? previewPostgresOptions(databaseUrl) : { connectionString: databaseUrl },
+        binding?.catalogAcceptanceSchema ? { schema: binding.catalogAcceptanceSchema } : undefined,
       ),
     });
   }
@@ -40,9 +42,17 @@ function createPreviewClient() {
   let binding: ReturnType<typeof runtimeBinding>;
   try { binding = runtimeBinding(process.env); }
   catch { return disabledBuildDatabase('PREVIEW_BINDING_UNVERIFIED'); }
-  const client = createPrismaClient(binding.catalogAcceptanceSchema);
+  const client = createPrismaClient(binding);
   if (binding.catalogAcceptanceSchema) catalogClient = client;
-  return guardPreviewPrisma(client, assertPreviewDataAccess);
+  let verified: Promise<boolean> | undefined;
+  return guardPreviewPrisma(client, async () => {
+    const access=await assertPreviewDataAccess();
+    if (binding.catalogAcceptanceSchema) {
+      verified ??= acceptanceDatabaseMatches(client).catch(error=>{verified=undefined;throw error;});
+      if (!await verified) throw Error('CATALOG_ACCEPTANCE_DENIED');
+    }
+    return access;
+  });
 }
 
 // Only the fixture handlers use this client; the normal Prisma export stays read-only.
@@ -51,9 +61,7 @@ export async function catalogAcceptanceTransaction<T>(request: Request, operatio
   if (!catalogClient || catalogAcceptanceOperation(request, process.env) !== operation ||
       await assertPreviewDataAccess() !== 'read-only') throw new Error('CATALOG_ACCEPTANCE_DENIED');
   return catalogClient.$transaction(async tx => {
-    const [identity] = await tx.$queryRaw<{ role: string; path: string[] }[]>`
-      SELECT current_user::text AS role, current_schemas(false)::text[] AS path`;
-    if (identity?.role !== CATALOG_ACCEPTANCE_ROLE || identity.path.length !== 1 || identity.path[0] !== CATALOG_ACCEPTANCE_SCHEMA) {
+    if (!await acceptanceDatabaseMatches(tx)) {
       throw new Error('CATALOG_ACCEPTANCE_DENIED');
     }
     return action(tx);

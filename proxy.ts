@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { previewDecision, admissionFromHeaders, ownerApprovedBrowserView, ownerApprovedBrowserLogin, PREVIEW_ACCESS_PATH, readOnlyAdmission, approvedProductImageTest, PREVIEW_PRODUCT_IMAGE_PATH } from './lib/preview-policy';
 import { catalogAcceptanceOperation, CATALOG_ACCEPTANCE_SAVE_PATH } from './lib/preview-policy';
+import { isDedicatedAcceptance } from './lib/acceptance-target';
 
 const catalogAcceptancePaths = new Set([
   '/', '/login', '/vendor/dashboard', '/vendor/dashboard/upload',
@@ -11,7 +12,8 @@ const catalogAcceptancePaths = new Set([
 
 export function proxy(request: NextRequest) {
   const pathname = request.nextUrl.pathname;
-  if (process.env.ZYLO_PREVIEW_CATALOG_SCHEMA !== undefined &&
+  const acceptance = isDedicatedAcceptance(process.env);
+  if (acceptance &&
       !catalogAcceptancePaths.has(pathname) && !pathname.startsWith('/_next/static/')) {
     return new NextResponse(null, { status: 404, headers: { 'Cache-Control': 'private, no-store' } });
   }
@@ -24,7 +26,7 @@ export function proxy(request: NextRequest) {
     request.nextUrl.pathname === '/api/auth/login' && ownerApprovedBrowserLogin(process.env) &&
     request.headers.get('origin') === `https://${process.env.VERCEL_URL}` &&
     request.headers.get('content-type')?.split(';')[0].trim().toLowerCase() === 'application/json';
-  const approvedImageTest = process.env.ZYLO_PREVIEW_CATALOG_SCHEMA === undefined && decision === 'PASS' && request.nextUrl.pathname === PREVIEW_PRODUCT_IMAGE_PATH &&
+  const approvedImageTest = !acceptance && decision === 'PASS' && request.nextUrl.pathname === PREVIEW_PRODUCT_IMAGE_PATH &&
     approvedProductImageTest(request, process.env);
   const catalogWrite = browserWrite && catalogAcceptanceOperation(request, process.env);
   if (decision === 'BLOCK' || browserWrite && !approvedLogin && !approvedImageTest && !catalogWrite) {
@@ -38,7 +40,7 @@ export function proxy(request: NextRequest) {
     return NextResponse.json({ error: 'PREVIEW_QUARANTINED' }, { status: 503,
       headers: { 'Cache-Control': 'private, no-store', 'X-Robots-Tag': 'noindex, nofollow' } });
   }
-  if (process.env.ZYLO_PREVIEW_CATALOG_SCHEMA !== undefined && pathname === '/') {
+  if (acceptance && pathname === '/') {
     return NextResponse.redirect(new URL('/login?role=vendor', request.url), 303);
   }
   if (request.nextUrl.hostname === 'www.zylo-buylo.com') {

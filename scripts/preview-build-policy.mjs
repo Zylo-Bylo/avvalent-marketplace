@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 export const buildDatabase = 'postgresql://build_disabled:build_disabled@127.0.0.1:1/build_disabled?sslmode=verify-full';
-export function buildEnvironment(input) {
+export function buildEnvironment(input, dedicated = false) {
   // Deliberate allowlist, NOT deletion of a known-secret denylist. Runtime DB,
   // Supabase, provider/session/OIDC tokens, proxies and Node/TLS overrides do
   // not enter child processes. There are no passwords in this synthetic URL.
@@ -13,7 +13,7 @@ export function buildEnvironment(input) {
   return { ...result, HOME: '/tmp/zylo-preview-build-home', NODE_ENV: 'production', NEXT_TELEMETRY_DISABLED: '1',
     ZYLO_PREVIEW_BUILD: '1', NEXT_PUBLIC_ZYLO_PREVIEW_GUARD: '1', NPM_CONFIG_INCLUDE: 'dev',
     DATABASE_URL: buildDatabase, DIRECT_DATABASE_URL: buildDatabase,
-    NEXT_PUBLIC_SUPABASE_URL: 'https://tltcnxuhrqweyxpxjdtd.supabase.co',
+    ...(dedicated ? { NEXT_PUBLIC_ZYLO_ACCEPTANCE_ONLY:'1' } : { NEXT_PUBLIC_SUPABASE_URL:'https://tltcnxuhrqweyxpxjdtd.supabase.co' }),
   };
 }
 

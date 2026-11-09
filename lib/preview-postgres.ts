@@ -3,6 +3,14 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 export const PREVIEW_CA_SHA256 = '1dcaafbf6fda7f21e34ff35825c1a1354408ea11e5839157e690af851c73453a';
+export function acceptancePostgresOptions(value: string, host: string, ca: string) {
+  const url = new URL(value);
+  if (url.hostname !== host || url.search !== '?sslmode=verify-full') throw Error('PREVIEW_POSTGRES_TLS_UNVERIFIED');
+  url.search = ''; // pg lets URL SSL options override the explicit pinned CA.
+  return {connectionString:url.href,ssl:{ca,minVersion:'TLSv1.2' as const,servername:host},
+    max:2,connectionTimeoutMillis:5000,statement_timeout:10000};
+}
+
 export function previewPostgresOptions(value: string, readCA = () => readFileSync(join(process.cwd(), 'certificates/supabase-root-2021.crt'))) {
   const url = new URL(value);
   if (!['postgres:', 'postgresql:'].includes(url.protocol) ||
