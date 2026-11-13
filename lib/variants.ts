@@ -377,6 +377,14 @@ export async function readVariantsForProducts(productIds: string[]) {
     });
   }
 
+  if (/^postgres(?:ql)?:/.test(process.env.DATABASE_URL || '')) {
+    return prisma.$queryRawUnsafe<ProductVariantRow[]>(`
+      SELECT * FROM "ProductVariant"
+      WHERE "productId" = ANY($1::text[])
+      ORDER BY "numericSize", "sizeLabel", "color"
+    `, productIds);
+  }
+
   return prisma.$queryRaw<ProductVariantRow[]>`
     SELECT * FROM "ProductVariant"
     WHERE "productId" IN (${Prisma.join(productIds)})
