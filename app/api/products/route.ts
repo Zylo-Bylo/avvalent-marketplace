@@ -1,4 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { requireAdminUser } from '@/lib/admin-auth';
+import { adminProductFinancialSelect } from '@/lib/admin-product-financials';
 import { prisma } from '@/lib/prisma';
 import {
   getFallbackProducts,
@@ -62,6 +64,10 @@ export async function GET(request: NextRequest) {
     const featuredOnly = searchParams.get('featured') === 'true';
     const includeOutOfStock = searchParams.get('includeOutOfStock') === 'true';
     const includeInventoryDetails = searchParams.get('includeInventoryDetails') === 'true';
+    const includeFinancials = searchParams.get('includeFinancials') === 'true';
+    if (includeFinancials && !await requireAdminUser()) {
+      return NextResponse.json({ error: 'Admin access required.' }, { status: 403 });
+    }
     const sort = searchParams.get('sort') || 'newest';
     const requestedLimit = parseInt(searchParams.get('limit') || '24', 10);
     const limit = Math.min(Math.max(Number.isFinite(requestedLimit) ? requestedLimit : 24, 1), 48);
@@ -216,6 +222,7 @@ export async function GET(request: NextRequest) {
       'includeOutOfStock',
       'includeInventoryDetails',
       'sort',
+      'includeFinancials',
       'limit',
       'offset',
       'price',
@@ -273,6 +280,7 @@ export async function GET(request: NextRequest) {
                 : { createdAt: 'desc' as const };
 
     const productSelect = {
+      ...(includeFinancials ? { description: true, ...adminProductFinancialSelect } : {}),
       id: true,
       name: true,
       sku: true,
@@ -336,7 +344,7 @@ export async function GET(request: NextRequest) {
       hasMore: offset + limit < total,
     }, {
       headers: {
-        'Cache-Control': exactSku || search || includeOutOfStock || offerOnly || bulkOnly
+        'Cache-Control': includeFinancials ? 'private, no-store' : exactSku || search || includeOutOfStock || offerOnly || bulkOnly
           ? 'public, s-maxage=30, stale-while-revalidate=120'
           : 'public, s-maxage=120, stale-while-revalidate=300',
       },
@@ -344,7 +352,7 @@ export async function GET(request: NextRequest) {
   } catch (error) {
     if (isMissingCatalogSchema(error)) return catalogMigrationRequired();
     console.error('Products fetch error:', error);
-    if (!new URL(request.url).searchParams.has("sku") && shouldUseFallbackCatalog(error)) {
+    if (!new URL(request.url).searchParams.has('includeFinancials') && !new URL(request.url).searchParams.has("sku") && shouldUseFallbackCatalog(error)) {
       const { searchParams } = new URL(request.url);
       return NextResponse.json(getFallbackProducts(searchParams));
     }

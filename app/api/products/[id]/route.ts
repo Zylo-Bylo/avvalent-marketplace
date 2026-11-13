@@ -8,6 +8,7 @@ import {
 } from '@/lib/fallback-catalog';
 import { adjustProductStock, ensureProductInventory } from '@/lib/inventory';
 import { calculateMarketplacePricing } from '@/lib/pricing';
+import { adminProductFinancialPatch } from '@/lib/admin-product-financials';
 import type { ProductVariantRow } from '@/lib/variants';
 
 async function getProductManager() {
@@ -211,6 +212,7 @@ export async function PUT(
       );
     }
 
+    const body = await request.json();
     const {
       name,
       description,
@@ -231,7 +233,7 @@ export async function PUT(
       sku,
       inventory,
       images,
-    } = await request.json();
+    } = body;
     const nextCategoryId =
       categoryId !== undefined ? categoryId || null : product.categoryId;
     const nextSubcategoryId =
@@ -268,7 +270,15 @@ export async function PUT(
       }
     }
 
-    const pricing =
+    let adminFinancials;
+    if (manager.user.role === 'ADMIN') {
+      try { adminFinancials = adminProductFinancialPatch(body); }
+      catch (error) {
+        if (error instanceof RangeError) return NextResponse.json({ error: error.message }, { status: 400 });
+        throw error;
+      }
+    }
+    const pricing = manager.user.role === 'ADMIN' ? null :
       price !== undefined ||
       mrp !== undefined ||
       vendorPrice !== undefined ||
@@ -316,6 +326,7 @@ export async function PUT(
       data: {
         ...(name !== undefined && { name }),
         ...(description !== undefined && { description }),
+        ...adminFinancials,
         ...(pricing && {
           price: pricing.finalCustomerPrice,
           mrp: pricing.mrp,
@@ -359,7 +370,7 @@ export async function PUT(
       },
     });
 
-    await ensureProductInventory(updatedProduct.id, {
+    if (manager.user.role !== 'ADMIN' || inventory !== undefined || sku !== undefined) await ensureProductInventory(updatedProduct.id, {
       id: updatedProduct.id,
       vendorId: updatedProduct.vendorId,
       sku: updatedProduct.sku,

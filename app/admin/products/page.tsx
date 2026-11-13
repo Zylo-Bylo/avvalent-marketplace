@@ -5,9 +5,9 @@ import Link from "next/link";
 import Navbar from "@/components/navbar/Navbar";
 import {
   PACKAGE_SIZE_OPTIONS,
-  calculateMarketplacePricing,
   formatRupees,
 } from "@/lib/pricing";
+import { formatSavedAmount } from '@/lib/admin-product-financials';
 
 type Subcategory = {
   id: string;
@@ -66,6 +66,7 @@ type ProductForm = {
   price: string;
   mrp: string;
   vendorPrice: string;
+  vendorPayout: string;
   discountPercent: string;
   platformCommissionPercent: string;
   packagingCharge: string;
@@ -88,16 +89,17 @@ function formFromProduct(product: Product): ProductForm {
     description: product.description,
     sku: product.sku || "",
     price: String(product.price),
-    mrp: String(product.mrp || ""),
-    vendorPrice: String(product.vendorPrice || product.price),
-    discountPercent: String(product.discountPercent || ""),
-    platformCommissionPercent: String(product.platformCommissionPercent || 10),
-    packagingCharge: String(product.packagingCharge || ""),
-    weightGrams: String(product.weightGrams || ""),
-    packageSize: product.packageSize || "AUTO",
+    mrp: String(product.mrp ?? ""),
+    vendorPrice: String(product.vendorPrice ?? ""),
+    vendorPayout: String(product.vendorPayout ?? ""),
+    discountPercent: String(product.discountPercent ?? ""),
+    platformCommissionPercent: String(product.platformCommissionPercent ?? ""),
+    packagingCharge: String(product.packagingCharge ?? ""),
+    weightGrams: String(product.weightGrams ?? ""),
+    packageSize: product.packageSize ?? "",
     fragile: Boolean(product.fragile),
-    shippingCharge: String(product.shippingCharge || ""),
-    codCharge: String(product.codCharge || 0),
+    shippingCharge: String(product.shippingCharge ?? ""),
+    codCharge: String(product.codCharge ?? ""),
     inventory: String(product.inventory),
     categoryId: product.categoryId || product.category?.id || "",
     subcategoryId: product.subcategoryId || product.subcategory?.id || "",
@@ -128,25 +130,11 @@ export default function AdminProductsPage() {
     (category) => category.id === form?.categoryId
   );
   const formSubcategories = selectedFormCategory?.subcategories || [];
-  const pricingPreview = form
-    ? calculateMarketplacePricing({
-        price: form.price,
-        mrp: form.mrp,
-        vendorPrice: form.vendorPrice,
-        discountPercent: form.discountPercent,
-        platformCommissionPercent: form.platformCommissionPercent,
-        packagingCharge: form.packagingCharge,
-        weightGrams: form.weightGrams,
-        packageSize: form.packageSize,
-        fragile: form.fragile,
-        shippingCharge: form.shippingCharge,
-        codCharge: form.codCharge,
-      })
-    : null;
+  const editingProduct = products.find(product => product.id === editingId);
 
   const filteredProducts = products;
   const loadProducts = useCallback(async (signal?: AbortSignal) => {
-    const query = new URLSearchParams({ limit: "48", includeOutOfStock: "true" });
+    const query = new URLSearchParams({ limit: "48", includeOutOfStock: "true", includeFinancials: "true" });
     if (search.trim()) query.set(exactSkuSearch ? "sku" : "search", search.trim());
     if (categoryId) query.set("categoryId", categoryId);
     try {
@@ -215,36 +203,25 @@ export default function AdminProductsPage() {
   async function saveProduct(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
 
-    if (!form || !editingId) {
+    if (!form || !editingProduct) {
       return;
     }
 
     setSaving(true);
     setMessage("");
 
+    const original = formFromProduct(editingProduct);
+    const changes: Record<string, unknown> = {};
+    for (const field of Object.keys(form) as (keyof ProductForm)[]) {
+      if (form[field] !== original[field]) {
+        changes[field === 'imageUrls' ? 'images' : field] = field === 'imageUrls'
+          ? imageList(form.imageUrls) : form[field];
+      }
+    }
     const response = await fetch(`/api/products/${editingId}`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        name: form.name,
-        description: form.description,
-        sku: form.sku,
-        price: form.price,
-        mrp: form.mrp,
-        vendorPrice: form.vendorPrice,
-        discountPercent: form.discountPercent,
-        platformCommissionPercent: form.platformCommissionPercent,
-        packagingCharge: form.packagingCharge,
-        weightGrams: form.weightGrams,
-        packageSize: form.packageSize,
-        fragile: form.fragile,
-        shippingCharge: form.shippingCharge,
-        codCharge: form.codCharge,
-        inventory: form.inventory,
-        categoryId: form.categoryId,
-        subcategoryId: form.subcategoryId,
-        images: imageList(form.imageUrls),
-      }),
+      body: JSON.stringify(changes),
     });
     const data = await response.json();
 
@@ -255,9 +232,7 @@ export default function AdminProductsPage() {
       return;
     }
 
-    setProducts((current) =>
-      current.map((product) => (product.id === data.id ? data : product))
-    );
+    await loadProducts();
     setMessage("Product updated.");
     cancelEdit();
   }
@@ -404,24 +379,29 @@ export default function AdminProductsPage() {
                         </td>
                         <td className="px-4 py-4 align-top">
                           <p className="font-bold text-[#315c48]">
-                            {formatRupees(product.price)}
+                            Customer Price {formatSavedAmount(product.price)}
                           </p>
                           {product.mrp && product.mrp > product.price && (
                             <p className="text-xs text-stone-500">
                               <span className="line-through">
                                 {formatRupees(product.mrp)}
-                              </span>{" "}
-                              {product.discountPercent || 0}% off
+                              </span>{" "}MRP
                             </p>
                           )}
                           <p className="mt-1 text-xs text-stone-500">
-                            Payout {formatRupees(product.vendorPayout || product.vendorPrice || product.price)}
+                            Vendor Base Price {formatSavedAmount(product.vendorPrice)}
                           </p>
                           <p className="mt-1 text-xs text-stone-500">
-                            Packaging {formatRupees(product.packagingCharge || 0)}
+                            Saved Vendor Payout {formatSavedAmount(product.vendorPayout)}
                           </p>
                           <p className="mt-1 text-xs text-stone-500">
-                            Delivery {formatRupees(product.shippingCharge || 0)}
+                            Packaging {formatSavedAmount(product.packagingCharge)}
+                          </p>
+                          <p className="mt-1 text-xs text-stone-500">
+                            Forward Delivery {formatSavedAmount(product.shippingCharge)}
+                          </p>
+                          <p className="mt-1 text-xs text-stone-500">
+                            COD {formatSavedAmount(product.codCharge)}
                           </p>
                         </td>
                         <td className="px-4 py-4 align-top">
@@ -478,53 +458,63 @@ export default function AdminProductsPage() {
                                 placeholder="SKU"
                                 className="border border-stone-300 px-4 py-3 text-sm outline-none"
                               />
-                              <input
-                                type="number"
+                              <label className="text-sm">Customer Price
+                                <input type="number" min="0" step="any" name="price"
+                                  value={form.price} onChange={updateForm}
+                                  className="block w-full border border-stone-300 px-4 py-3 text-sm" required />
+                              </label>
+                              <label className="text-sm">Saved Vendor Payout
+                                <input type="number" min="0" step="any" name="vendorPayout"
+                                  value={form.vendorPayout} onChange={updateForm} placeholder="Not available"
+                                  className="block w-full border border-stone-300 px-4 py-3 text-sm" />
+                              </label>
+                              <label className="text-sm">Vendor Base Price<input
+                                type="number" min="0" step="any"
                                 name="vendorPrice"
                                 value={form.vendorPrice}
                                 onChange={updateForm}
-                                placeholder="Vendor payout"
+                                placeholder="Not available"
                                 className="border border-stone-300 px-4 py-3 text-sm outline-none"
-                                required
-                              />
-                              <input
-                                type="number"
+                              /></label>
+                              <label className="text-sm">MRP<input
+                                type="number" min="0" step="any"
                                 name="mrp"
                                 value={form.mrp}
                                 onChange={updateForm}
-                                placeholder="MRP"
+                                placeholder="Not available"
                                 className="border border-stone-300 px-4 py-3 text-sm outline-none"
-                              />
-                              <input
-                                type="number"
+                              /></label>
+                              <label className="text-sm">Saved Discount Percent<input
+                                type="number" min="0" step="any"
                                 name="discountPercent"
                                 value={form.discountPercent}
                                 onChange={updateForm}
-                                placeholder="Discount %"
+                                placeholder="Not available"
                                 className="border border-stone-300 px-4 py-3 text-sm outline-none"
-                              />
-                              <input
-                                type="number"
+                              /></label>
+                              <label className="text-sm">Saved Commission Percent<input
+                                type="number" min="0" step="any"
                                 name="platformCommissionPercent"
                                 value={form.platformCommissionPercent}
                                 onChange={updateForm}
-                                placeholder="Commission %"
+                                placeholder="Not available"
                                 className="border border-stone-300 px-4 py-3 text-sm outline-none"
-                              />
-                              <input
-                                type="number"
+                              /></label>
+                              <label className="text-sm">Weight (g)<input
+                                type="number" min="0" step="any"
                                 name="weightGrams"
                                 value={form.weightGrams}
                                 onChange={updateForm}
-                                placeholder="Weight grams"
+                                placeholder="Not available"
                                 className="border border-stone-300 px-4 py-3 text-sm outline-none"
-                              />
+                              /></label>
                               <select
                                 name="packageSize"
                                 value={form.packageSize}
                                 onChange={updateForm}
                                 className="border border-stone-300 px-4 py-3 text-sm outline-none"
                               >
+                                <option value="">Not available</option>
                                 {PACKAGE_SIZE_OPTIONS.map((option) => (
                                   <option key={option.value} value={option.value}>
                                     {option.label}
@@ -541,30 +531,30 @@ export default function AdminProductsPage() {
                                 />
                                 Fragile
                               </label>
-                              <input
-                                type="number"
+                              <label className="text-sm">Packaging<input
+                                type="number" min="0" step="any"
                                 name="packagingCharge"
                                 value={form.packagingCharge}
                                 onChange={updateForm}
-                                placeholder="Packaging charge"
+                                placeholder="Not available"
                                 className="border border-stone-300 px-4 py-3 text-sm outline-none"
-                              />
-                              <input
-                                type="number"
+                              /></label>
+                              <label className="text-sm">Forward Delivery<input
+                                type="number" min="0" step="any"
                                 name="shippingCharge"
                                 value={form.shippingCharge}
                                 onChange={updateForm}
-                                placeholder="Delivery charge auto"
+                                placeholder="Not available"
                                 className="border border-stone-300 px-4 py-3 text-sm outline-none"
-                              />
-                              <input
-                                type="number"
+                              /></label>
+                              <label className="text-sm">COD<input
+                                type="number" min="0" step="any"
                                 name="codCharge"
                                 value={form.codCharge}
                                 onChange={updateForm}
-                                placeholder="COD charge"
+                                placeholder="Not available"
                                 className="border border-stone-300 px-4 py-3 text-sm outline-none"
-                              />
+                              /></label>
                               <input
                                 type="number"
                                 name="inventory"
@@ -616,46 +606,24 @@ export default function AdminProductsPage() {
                                 className="min-h-24 border border-stone-300 px-4 py-3 text-sm outline-none md:col-span-2"
                               />
 
-                              {pricingPreview && (
-                                <div className="grid gap-3 border border-[#dfd1bd] bg-white p-4 text-sm md:col-span-2 md:grid-cols-6">
-                                  <div>
-                                    <p className="text-xs uppercase text-stone-500">Customer price</p>
-                                    <p className="mt-1 font-bold text-[#315c48]">
-                                      {formatRupees(pricingPreview.finalCustomerPrice)}
-                                    </p>
-                                  </div>
-                                  <div>
-                                    <p className="text-xs uppercase text-stone-500">Vendor payout</p>
-                                    <p className="mt-1 font-bold">
-                                      {formatRupees(pricingPreview.vendorPayout)}
-                                    </p>
-                                  </div>
-                                  <div>
-                                    <p className="text-xs uppercase text-stone-500">Platform fee</p>
-                                    <p className="mt-1 font-bold">
-                                      {formatRupees(pricingPreview.platformCommissionAmount)}
-                                    </p>
-                                  </div>
-                                  <div>
-                                    <p className="text-xs uppercase text-stone-500">Packaging</p>
-                                    <p className="mt-1 font-bold">
-                                      {formatRupees(pricingPreview.packagingCharge)}
-                                    </p>
-                                  </div>
-                                  <div>
-                                    <p className="text-xs uppercase text-stone-500">Delivery</p>
-                                    <p className="mt-1 font-bold">
-                                      {formatRupees(pricingPreview.shippingCharge)}
-                                    </p>
-                                  </div>
-                                  <div>
-                                    <p className="text-xs uppercase text-stone-500">Discount</p>
-                                    <p className="mt-1 font-bold text-green-700">
-                                      {pricingPreview.discountPercent}% off
-                                    </p>
-                                  </div>
+                              <div className="border border-[#dfd1bd] bg-white p-4 text-sm md:col-span-2">
+                                <p>Amounts are saved independently. Unchanged fields retain their saved values.</p>
+                                <div className="mt-3 grid gap-3 md:grid-cols-6">
+                                  {[
+                                    { label: 'Customer Price', value: form.price },
+                                    { label: 'Vendor Base Price', value: form.vendorPrice },
+                                    { label: 'Saved Vendor Payout', value: form.vendorPayout },
+                                    { label: 'Saved Platform Fee', value: editingProduct?.platformCommissionAmount },
+                                    { label: 'Packaging', value: form.packagingCharge },
+                                    { label: 'Forward Delivery', value: form.shippingCharge },
+                                  ].map(item => (
+                                    <div key={item.label}>
+                                      <p>{item.label}</p>
+                                      <p className="font-bold">{formatSavedAmount(item.value)}</p>
+                                    </div>
+                                  ))}
                                 </div>
-                              )}
+                              </div>
 
                               <div className="flex gap-2 md:col-span-2">
                                 <button
