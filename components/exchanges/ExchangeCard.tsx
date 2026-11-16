@@ -5,16 +5,20 @@ const eventTime=(value:string)=>new Intl.DateTimeFormat('en-IN',{timeZone:'Asia/
 export type ExchangeView={id:string;orderId:string;status:string;version:number;fault:string;reason:string;quantities:number[];
  charges:{reversePickup:number;replacementDelivery:number;payer:string;total:number;originalFreeDelivery:boolean};
  payment?:{reference:string;amount:number};vendorAcknowledgement?:unknown;approval?:{note:string};pickup?:{carrier:string;tracking:string;reference:string};replacement?:{carrier:string;tracking:string;reference:string};pickupProof?:string;deliveryProof?:string;completedAt?:string;rejection?:string;
+ requiresQualityCheck?:boolean;qualityCheck?:{disposition:'RESTOCK'|'QUARANTINE';note:string;at:string};
+ replacementLines?:{sourceLabel:string;label:string;sku:string|null;quantity:number;unitPrice:number}[];
  events?:{version:number;action:string;createdAt:string}[]};
 export default function ExchangeCard({exchange:e,role,send,busy}:{exchange:ExchangeView;role:string;send:(data:Record<string,unknown>)=>Promise<void>;busy:boolean}){
  const [note,setNote]=useState('');const [carrier,setCarrier]=useState('');const [tracking,setTracking]=useState('');const [reference,setReference]=useState('');
+ const [disposition,setDisposition]=useState('');
  const operator=role==='ADMIN'||role==='VENDOR';
- async function act(action:string){await send({id:e.id,version:e.version,action,note,carrier,tracking,reference,amount:e.charges.total});}
+ async function act(action:string){await send({id:e.id,version:e.version,action,note,carrier,tracking,reference,disposition,amount:e.charges.total});}
  const button=(label:string,action:string)=><button type="button" disabled={busy} onClick={()=>void act(action)} className="rounded bg-indigo-700 px-3 py-2 text-white disabled:opacity-50">{label}</button>;
  return <article className="space-y-4 rounded-xl border bg-white p-5" aria-label={`Exchange for ${e.orderId}`}>
   <h2 className="text-xl font-bold">Order {e.orderId}</h2><p>Exchange {e.id}</p>
   <p><strong>Status: {e.status}</strong> · {e.fault==='CUSTOMER_CHOICE'?'Customer-choice':'Vendor-fault'}</p>
   <p>{e.reason}</p><p>Units: {e.quantities.join(', ')}</p>
+  {e.replacementLines?.map((line,i)=><p key={i}>Returning {line.sourceLabel} → sending {line.label}; {line.quantity} unit(s), saved replacement price ₹{line.unitPrice.toFixed(2)}</p>)}
   <dl className="grid grid-cols-2 gap-2">
    <dt>Reverse pickup</dt><dd>₹{e.charges.reversePickup.toFixed(2)}</dd>
    <dt>Replacement delivery</dt><dd>₹{e.charges.replacementDelivery.toFixed(2)}</dd>
@@ -26,6 +30,7 @@ export default function ExchangeCard({exchange:e,role,send,busy}:{exchange:Excha
   {Boolean(e.vendorAcknowledgement)&&<p>Vendor courier responsibility acknowledged.</p>}
   {e.pickup&&<p>Pickup tracking: {e.pickup.carrier} / {e.pickup.tracking} / {e.pickup.reference}</p>}
   {e.pickupProof&&<p>Pickup confirmed: {e.pickupProof}</p>}
+  {e.qualityCheck&&<p>Return QC: {e.qualityCheck.disposition==='RESTOCK'?'PASS — source units restocked':'FAIL — source units quarantined, not restocked'}. {e.qualityCheck.note} — {eventTime(e.qualityCheck.at)} IST</p>}
   {e.replacement&&<p>Replacement tracking: {e.replacement.carrier} / {e.replacement.tracking} / {e.replacement.reference}</p>}
   {e.deliveryProof&&<p>Replacement delivery proof: {e.deliveryProof}</p>}
   {e.rejection&&<p>Rejection: {e.rejection}</p>}
@@ -39,7 +44,12 @@ export default function ExchangeCard({exchange:e,role,send,busy}:{exchange:Excha
    {button('Record verified courier payment','RECORD_COURIER_PAYMENT')}
   </div>}
   {operator&&e.status==='APPROVED'&&e.charges.payer==='VENDOR'&&!e.vendorAcknowledgement&&button('Acknowledge Vendor courier charges','ACKNOWLEDGE_VENDOR_CHARGES')}
-  {operator&&((e.status==='APPROVED'&&(e.payment||e.vendorAcknowledgement))||e.status==='PICKED_UP')&&<div className="space-y-2">
+  {operator&&e.status==='PICKED_UP'&&e.requiresQualityCheck&&!e.qualityCheck&&<div className="space-y-2">
+   <label className="block">Return QC result<select value={disposition} onChange={v=>setDisposition(v.target.value)} className="block border p-2"><option value="">Choose inspection outcome</option><option value="RESTOCK">PASS — restock returned source variant</option><option value="QUARANTINE">FAIL — quarantine; do not restock</option></select></label>
+   <label className="block">QC inspection note<textarea value={note} onChange={v=>setNote(v.target.value)} className="block w-full border p-2"/></label>
+   {button('Record return QC','RECORD_RETURN_QC')}
+  </div>}
+  {operator&&((e.status==='APPROVED'&&(e.payment||e.vendorAcknowledgement))||e.status==='PICKED_UP'&&(!e.requiresQualityCheck||e.qualityCheck))&&<div className="space-y-2">
    <label className="block">Courier<input value={carrier} onChange={v=>setCarrier(v.target.value)} className="block border p-2"/></label>
    <label className="block">Tracking number<input value={tracking} onChange={v=>setTracking(v.target.value)} className="block border p-2"/></label>
    <label className="block">Booking or dispatch reference<input value={reference} onChange={v=>setReference(v.target.value)} className="block border p-2"/></label>

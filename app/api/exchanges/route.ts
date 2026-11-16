@@ -18,9 +18,15 @@ export async function GET(){
     const session=await getAuthSession();if(!session)return NextResponse.json({error:'Unauthorized'},{status:401});
     const actor=await exchangeActor(session.userId);
     const exchanges=await listExchanges(actor);
-    const orders=actor.role==='CUSTOMER'?await prisma.order.findMany({where:{userId:actor.id,status:'DELIVERED'},include:{items:{select:{productId:true,quantity:true,product:{select:{name:true}}}}},orderBy:{createdAt:'desc'},take:50}):[];
+    const orders=actor.role==='CUSTOMER'?await prisma.order.findMany({where:{userId:actor.id,status:'DELIVERED'},include:{items:{select:{productId:true,quantity:true,product:{select:{name:true,price:true,inventory:true,inventories:{select:{availableStock:true}},variants:{select:{id:true,sizeLabel:true,color:true,sku:true,price:true,stockQuantity:true,status:true}}}}}}},orderBy:{createdAt:'desc'},take:50}):[];
     const eligible=orders.filter(o=>o.commercialSnapshot&&!exchanges.some(e=>e.orderId===o.id)).flatMap(o=>{
-      try{const s=readCommercialSnapshot(o.commercialSnapshot);return [{id:o.id,total:o.totalAmount,lines:s.lines.map(l=>({productId:l.productId,variantId:l.variantId,quantity:l.quantity,name:o.items.find(i=>i.productId===l.productId)?.product.name??l.productId})),reversePickup:s.lines[0].policy.reversePickup,replacementDelivery:s.lines[0].policy.replacementDelivery,originalFreeDelivery:s.freeDelivery}];}catch{return [];}
+      try{const s=readCommercialSnapshot(o.commercialSnapshot);return [{id:o.id,total:o.totalAmount,lines:s.lines.map(l=>{
+        const product=o.items.find(i=>i.productId===l.productId)?.product;
+        const variants=product?.variants??[];const source=variants.find(v=>v.id===l.variantId);
+        const available=Math.min(product?.inventory??0,product?.inventories[0]?.availableStock??0);
+        return {productId:l.productId,variantId:l.variantId,quantity:l.quantity,name:product?.name??l.productId,sourceLabel:source?[source.sizeLabel,source.color,source.sku].filter(Boolean).join(' / '):'Single pack',sourceUnitPrice:l.policy.customerPrice,
+          replacements:variants.length?variants.map(v=>({id:v.id,label:[v.sizeLabel,v.color,v.sku].filter(Boolean).join(' / '),unitPrice:v.price??product!.price,available:['IN_STOCK','LOW_STOCK'].includes(v.status)?Math.min(available,v.stockQuantity):0})):[{id:null,label:'Single pack',unitPrice:product?.price??null,available}]};
+      }),reversePickup:s.lines[0].policy.reversePickup,replacementDelivery:s.lines[0].policy.replacementDelivery,originalFreeDelivery:s.freeDelivery}];}catch{return [];}
     });
     return NextResponse.json({actor:{role:actor.role,id:actor.id},exchanges,orders:eligible},{headers:{'Cache-Control':'private, no-store'}});
   }catch(e){return failure(e);}

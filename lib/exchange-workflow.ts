@@ -6,6 +6,8 @@ export class ExchangeError extends Error {
 export type ExchangeStatus='REQUESTED'|'APPROVED'|'PICKUP_BOOKED'|'PICKED_UP'|'REPLACEMENT_DISPATCHED'|'REPLACEMENT_DELIVERED'|'COMPLETED'|'REJECTED';
 export type ExchangeActor={id:string;role:string;vendorId?:string};
 export type CourierLeg={carrier:string;tracking:string;reference:string};
+export type ReplacementLine={lineIndex:number;productId:string;sourceVariantId:string|null;variantId:string|null;sourceLabel:string;label:string;sku:string|null;quantity:number;unitPrice:number;vendorBase:number};
+export type ReturnQualityCheck={disposition:'RESTOCK'|'QUARANTINE';note:string;actorId:string;at:string};
 export type ExchangeDocument={
   requestedFault:'CUSTOMER_CHOICE'|'VENDOR_FAULT';quantities:number[];reason:string;
   sourceFingerprint:string;sourceSnapshot:CommercialSnapshot;
@@ -14,6 +16,7 @@ export type ExchangeDocument={
   payment?:{reference:string;amount:number;recordedBy:string;at:string};
   vendorAcknowledgement?:{actorId:string;at:string};pickup?:CourierLeg;replacement?:CourierLeg;
   pickupProof?:string;deliveryProof?:string;completedAt?:string;rejection?:string;
+  requiresQualityCheck?:boolean;replacementLines?:ReplacementLine[];qualityCheck?:ReturnQualityCheck;
 };
 export type ExchangeRecord={id:string;orderId:string;userId:string;vendorId:string;status:ExchangeStatus;version:number;document:ExchangeDocument};
 const fail=(message:string,status=409):never=>{throw new ExchangeError(message,status);};
@@ -29,7 +32,7 @@ export function createExchangeDocument(input:{snapshot:unknown;fingerprint:strin
   const quote=quoteAfterSale(snapshot,{kind:'EXCHANGE',fault,quantities:input.quantities as number[]});
   return {requestedFault:fault,quantities:[...(input.quantities as number[])],reason:exchangeText(input.reason,'exchange reason',10,1000),
     sourceFingerprint:input.fingerprint,sourceSnapshot:snapshot,charges:{reversePickup:quote.reversePickup,replacementDelivery:quote.replacementDelivery,
-      payer:input.fault==='CUSTOMER_CHOICE'?'CUSTOMER':'VENDOR',total:quote.reversePickup+quote.replacementDelivery,originalFreeDelivery:snapshot.freeDelivery},chargesAccepted:true};
+      payer:input.fault==='CUSTOMER_CHOICE'?'CUSTOMER':'VENDOR',total:quote.reversePickup+quote.replacementDelivery,originalFreeDelivery:snapshot.freeDelivery},chargesAccepted:true,requiresQualityCheck:true};
 }
 export function canReadExchange(row:ExchangeRecord,actor:ExchangeActor){return actor.role==='ADMIN'||actor.id===row.userId||actor.role==='VENDOR'&&actor.vendorId===row.vendorId;}
 export function transitionExchange(row:ExchangeRecord,actor:ExchangeActor,input:Record<string,unknown>,at=new Date().toISOString()) {
@@ -57,7 +60,13 @@ export function transitionExchange(row:ExchangeRecord,actor:ExchangeActor,input:
       if(doc.charges.payer==='CUSTOMER'&&!doc.payment||doc.charges.payer==='VENDOR'&&!doc.vendorAcknowledgement)fail('Courier charges must be cleared or acknowledged before pickup');
       doc.pickup=leg();status='PICKUP_BOOKED';break;
     case 'CONFIRM_PICKUP':operator();state('PICKUP_BOOKED');doc.pickupProof=exchangeText(input.reference,'pickup proof');status='PICKED_UP';break;
-    case 'DISPATCH_REPLACEMENT':operator();state('PICKED_UP');doc.replacement=leg();status='REPLACEMENT_DISPATCHED';break;
+    case 'RECORD_RETURN_QC':
+      operator();state('PICKED_UP');if(doc.qualityCheck)fail('Return quality check already recorded');
+      if(input.disposition!=='RESTOCK'&&input.disposition!=='QUARANTINE')fail('Choose QC pass/restock or fail/quarantine',400);
+      doc.qualityCheck={disposition:input.disposition as ReturnQualityCheck['disposition'],note:exchangeText(input.note,'QC inspection note',10,1000),actorId:actor.id,at};break;
+    case 'DISPATCH_REPLACEMENT':
+      operator();state('PICKED_UP');if(doc.requiresQualityCheck&&!doc.qualityCheck)fail('Return quality check required before replacement dispatch');
+      doc.replacement=leg();status='REPLACEMENT_DISPATCHED';break;
     case 'CONFIRM_REPLACEMENT_DELIVERY':operator();state('REPLACEMENT_DISPATCHED');doc.deliveryProof=exchangeText(input.reference,'replacement delivery proof');status='REPLACEMENT_DELIVERED';break;
     case 'COMPLETE':
       if(actor.id!==row.userId)fail('Ordering Customer must confirm replacement receipt',403);
