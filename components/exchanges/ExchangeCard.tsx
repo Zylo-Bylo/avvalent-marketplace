@@ -1,0 +1,56 @@
+'use client';
+import {useState} from 'react';
+const eventTime=(value:string)=>new Intl.DateTimeFormat('en-IN',{timeZone:'Asia/Kolkata',dateStyle:'medium',timeStyle:'medium'}).format(new Date(value));
+
+export type ExchangeView={id:string;orderId:string;status:string;version:number;fault:string;reason:string;quantities:number[];
+ charges:{reversePickup:number;replacementDelivery:number;payer:string;total:number;originalFreeDelivery:boolean};
+ payment?:{reference:string;amount:number};vendorAcknowledgement?:unknown;approval?:{note:string};pickup?:{carrier:string;tracking:string;reference:string};replacement?:{carrier:string;tracking:string;reference:string};pickupProof?:string;deliveryProof?:string;completedAt?:string;rejection?:string;
+ events?:{version:number;action:string;createdAt:string}[]};
+export default function ExchangeCard({exchange:e,role,send,busy}:{exchange:ExchangeView;role:string;send:(data:Record<string,unknown>)=>Promise<void>;busy:boolean}){
+ const [note,setNote]=useState('');const [carrier,setCarrier]=useState('');const [tracking,setTracking]=useState('');const [reference,setReference]=useState('');
+ const operator=role==='ADMIN'||role==='VENDOR';
+ async function act(action:string){await send({id:e.id,version:e.version,action,note,carrier,tracking,reference,amount:e.charges.total});}
+ const button=(label:string,action:string)=><button type="button" disabled={busy} onClick={()=>void act(action)} className="rounded bg-indigo-700 px-3 py-2 text-white disabled:opacity-50">{label}</button>;
+ return <article className="space-y-4 rounded-xl border bg-white p-5" aria-label={`Exchange for ${e.orderId}`}>
+  <h2 className="text-xl font-bold">Order {e.orderId}</h2><p>Exchange {e.id}</p>
+  <p><strong>Status: {e.status}</strong> · {e.fault==='CUSTOMER_CHOICE'?'Customer-choice':'Vendor-fault'}</p>
+  <p>{e.reason}</p><p>Units: {e.quantities.join(', ')}</p>
+  <dl className="grid grid-cols-2 gap-2">
+   <dt>Reverse pickup</dt><dd>₹{e.charges.reversePickup.toFixed(2)}</dd>
+   <dt>Replacement delivery</dt><dd>₹{e.charges.replacementDelivery.toFixed(2)}</dd>
+   <dt>{e.charges.payer==='CUSTOMER'?'Customer pays':'Vendor pays'}</dt><dd>₹{e.charges.total.toFixed(2)}</dd>
+  </dl>
+  <p>Original delivery: {e.charges.originalFreeDelivery?'Free':'Paid'}. Exchange courier charges are separate.</p>
+  {e.approval&&<p>Approval: {e.approval.note}</p>}
+  {e.payment&&<p>Verified courier payment receipt: {e.payment.reference} — ₹{e.payment.amount.toFixed(2)}</p>}
+  {Boolean(e.vendorAcknowledgement)&&<p>Vendor courier responsibility acknowledged.</p>}
+  {e.pickup&&<p>Pickup tracking: {e.pickup.carrier} / {e.pickup.tracking} / {e.pickup.reference}</p>}
+  {e.pickupProof&&<p>Pickup confirmed: {e.pickupProof}</p>}
+  {e.replacement&&<p>Replacement tracking: {e.replacement.carrier} / {e.replacement.tracking} / {e.replacement.reference}</p>}
+  {e.deliveryProof&&<p>Replacement delivery proof: {e.deliveryProof}</p>}
+  {e.rejection&&<p>Rejection: {e.rejection}</p>}
+  {role==='ADMIN'&&e.status==='REQUESTED'&&<div className="space-y-2">
+   <label className="block">Approval or rejection note<textarea value={note} onChange={v=>setNote(v.target.value)} className="block w-full border p-2"/></label>
+   <div className="flex gap-2">{button('Approve exchange','APPROVE')}{button('Reject exchange','REJECT')}</div>
+  </div>}
+  {role==='ADMIN'&&e.status==='APPROVED'&&e.charges.payer==='CUSTOMER'&&!e.payment&&<div>
+   <label className="block">Verified courier payment receipt<input value={reference} onChange={v=>setReference(v.target.value)} className="block border p-2"/></label>
+   <p>Record only an already verified payment covering ₹{e.charges.total.toFixed(2)}. This does not collect a payment.</p>
+   {button('Record verified courier payment','RECORD_COURIER_PAYMENT')}
+  </div>}
+  {operator&&e.status==='APPROVED'&&e.charges.payer==='VENDOR'&&!e.vendorAcknowledgement&&button('Acknowledge Vendor courier charges','ACKNOWLEDGE_VENDOR_CHARGES')}
+  {operator&&((e.status==='APPROVED'&&(e.payment||e.vendorAcknowledgement))||e.status==='PICKED_UP')&&<div className="space-y-2">
+   <label className="block">Courier<input value={carrier} onChange={v=>setCarrier(v.target.value)} className="block border p-2"/></label>
+   <label className="block">Tracking number<input value={tracking} onChange={v=>setTracking(v.target.value)} className="block border p-2"/></label>
+   <label className="block">Booking or dispatch reference<input value={reference} onChange={v=>setReference(v.target.value)} className="block border p-2"/></label>
+   {e.status==='APPROVED'?button('Book pickup','BOOK_PICKUP'):button('Dispatch replacement','DISPATCH_REPLACEMENT')}
+  </div>}
+  {operator&&(e.status==='PICKUP_BOOKED'||e.status==='REPLACEMENT_DISPATCHED')&&<div>
+   <label className="block">{e.status==='PICKUP_BOOKED'?'Pickup proof reference':'Replacement delivery proof reference'}<input value={reference} onChange={v=>setReference(v.target.value)} className="block border p-2"/></label>
+   {e.status==='PICKUP_BOOKED'?button('Confirm pickup','CONFIRM_PICKUP'):button('Confirm replacement delivery','CONFIRM_REPLACEMENT_DELIVERY')}
+  </div>}
+  {role==='CUSTOMER'&&e.status==='REPLACEMENT_DELIVERED'&&button('Confirm received and complete exchange','COMPLETE')}
+  {e.completedAt&&<p>Customer confirmed completion: {eventTime(e.completedAt)} IST</p>}
+  <details><summary>Exchange history (IST)</summary><ol>{e.events?.map(event=><li key={event.version}>{event.action} — {eventTime(event.createdAt)} IST</li>)}</ol></details>
+ </article>;
+}

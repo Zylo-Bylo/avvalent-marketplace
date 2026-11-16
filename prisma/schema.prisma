@@ -137,6 +137,8 @@ model User {
   notifications Notification[]
   passwordResetTokens PasswordResetToken[]
   stockAdjustments StockMovement[]
+  exchangeRequests ExchangeRequest[]
+  exchangeEvents ExchangeEvent[]
 }
 
 model Vendor {
@@ -177,6 +179,7 @@ model Vendor {
   refundAdjustments RefundAdjustment[]
   inventories      Inventory[]
   stockMovements   StockMovement[]
+  exchanges        ExchangeRequest[]
   createdAt        DateTime  @default(now())
   updatedAt        DateTime  @updatedAt
 
@@ -409,6 +412,7 @@ model StockMovement {
 
 model Order {
   id            String       @id @default(cuid())
+  exchange      ExchangeRequest?
   user          User         @relation(fields: [userId], references: [id])
   userId        String
   vendor        Vendor?      @relation(fields: [vendorId], references: [id])
@@ -445,6 +449,39 @@ model Order {
   @@index([paymentId])
   @@index([createdAt])
   @@index([updatedAt])
+}
+
+model ExchangeRequest {
+  id String @id
+  orderId String @unique
+  order Order @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  userId String
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+  vendorId String
+  vendor Vendor @relation(fields: [vendorId], references: [id], onDelete: Restrict)
+  status String
+  version Int @default(1)
+  document Json
+  createdAt DateTime @default(now())
+  updatedAt DateTime @default(now())
+  events ExchangeEvent[]
+  @@index([vendorId, status], map: "ExchangeRequest_vendor_status_idx")
+  @@index([userId], map: "ExchangeRequest_customer_idx")
+}
+
+model ExchangeEvent {
+  id String @id
+  exchangeId String
+  exchange ExchangeRequest @relation(fields: [exchangeId], references: [id], onDelete: Restrict)
+  version Int
+  requestKey String
+  actorId String
+  actor User @relation(fields: [actorId], references: [id], onDelete: Restrict)
+  action String
+  evidence Json
+  createdAt DateTime @default(now())
+  @@unique([exchangeId, version])
+  @@unique([exchangeId, requestKey])
 }
 
 model StockReservation {

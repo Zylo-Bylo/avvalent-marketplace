@@ -1325,6 +1325,7 @@ export default function OrderPage() {
             </aside>
           </div>
         </div>
+        <div className="mx-auto max-w-7xl px-4 py-6"><Link href="/exchanges" className="font-bold text-pink-700 underline">Request or track an exchange</Link></div>
       </main>
     </div>
   );
