@@ -228,6 +228,15 @@ describe("vendor product management API routes", () => {
     expect(mocks.prisma.product.update).not.toHaveBeenCalled();
   });
 
+  it('preserves server-bound customer 370 and vendor 168 on vendor price edit',async()=>{
+    const policy={version:'synthetic-v1',effectiveAt:'2026-01-01T00:00:00Z',vendorId:'vendor-1',productId:'product-1',customerPrice:370,vendorBaseGstInclusive:160,packaging:8,commission:16,commissionGstPercent:null,freeDeliveryThreshold:1000,paidForwardDelivery:60,reversePickup:60,replacementDelivery:60};
+    mocks.prisma.user.findUnique.mockResolvedValue({id:'vendor-user-1',role:'VENDOR',vendorProfile:{id:'vendor-1',status:'APPROVED',metadata:{commercialPolicies:{'product-1':policy}}}});
+    mocks.prisma.product.findUnique.mockResolvedValue({id:'product-1',vendorId:'vendor-1',price:370,mrp:400,priceApproved:true});
+    mocks.prisma.product.update.mockResolvedValue({id:'product-1',vendorId:'vendor-1',sku:'SYNTHETIC',inventory:1});
+    const response=await updateProduct(jsonRequest('http://localhost/api/products/product-1',{vendorPrice:160}),params());
+    expect(response.status).toBe(200);expect(mocks.prisma.product.update).toHaveBeenCalledWith(expect.objectContaining({data:expect.objectContaining({price:370,vendorPrice:160,vendorPayout:168,packagingCharge:8,platformCommissionAmount:16})}));
+  });
+
   it("blocks unapproved vendors from editing products", async () => {
     mocks.prisma.user.findUnique.mockResolvedValue({
       id: "vendor-user-1",
@@ -249,7 +258,7 @@ describe("vendor product management API routes", () => {
     expect(mocks.prisma.product.findUnique).not.toHaveBeenCalled();
   });
 
-  it("lets an admin update any product without clearing price approval", async () => {
+  it("lets an admin update any product while preserving approval and other amounts", async () => {
     mocks.verifyToken.mockReturnValue({ userId: "admin-1", role: "ADMIN" });
     mocks.prisma.user.findUnique.mockResolvedValue({
       id: "admin-1",
@@ -293,10 +302,16 @@ describe("vendor product management API routes", () => {
     expect(mocks.prisma.product.update).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({
-          priceApproved: true,
+          price: 150,
+          sellingPrice: 150,
+          finalCustomerPrice: 150,
         }),
       }),
     );
+    const patch = mocks.prisma.product.update.mock.calls[0][0].data;
+    expect(patch).not.toHaveProperty('priceApproved');
+    expect(patch).not.toHaveProperty('vendorPrice');
+    expect(patch).not.toHaveProperty('vendorPayout');
   });
 
   it("lets an approved vendor delete their own product", async () => {

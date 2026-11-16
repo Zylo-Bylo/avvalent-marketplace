@@ -85,6 +85,11 @@ export default function CheckoutPage() {
   const [loading, setLoading] = useState(false);
   const [authChecking, setAuthChecking] = useState(true);
   const [authRequired, setAuthRequired] = useState(false);
+  const [serverQuote, setServerQuote] = useState<{key:string;total:number;productSubtotal:number;deliveryCharge:number}|null>(null);
+  const [quoteError, setQuoteError] = useState('');
+  const cartKey = JSON.stringify(items.map(i=>({id:i.id,productId:i.productId,variantId:i.variantId,quantity:i.quantity})));
+  const currentQuote = serverQuote?.key === cartKey ? serverQuote : null;
+  const checkoutTotal = currentQuote?.total ?? getTotalPrice();
   const [checkoutAuthToken, setCheckoutAuthToken] = useState('');
   const [error, setError] = useState('');
   const [orderPlaced, setOrderPlaced] = useState(false);
@@ -101,6 +106,14 @@ export default function CheckoutPage() {
     codTermsAccepted: false,
   });
   const loginUrl = `/login?role=customer&next=${encodeURIComponent('/checkout')}`;
+  useEffect(()=>{
+    if(authChecking||authRequired||!items.length)return;
+    let cancelled=false;setQuoteError('');
+    fetch('/api/orders/quote',{method:'POST',headers:{'Content-Type':'application/json'},credentials:'include',body:JSON.stringify({items:JSON.parse(cartKey)})})
+      .then(async response=>{const data=await response.json();if(!response.ok)throw Error(data.error||'Quote unavailable');if(!cancelled)setServerQuote({key:cartKey,total:data.total,productSubtotal:data.productSubtotal,deliveryCharge:data.deliveryCharge});})
+      .catch(error=>{if(!cancelled){setServerQuote(null);setQuoteError(error.message);}});
+    return()=>{cancelled=true;};
+  },[cartKey,authChecking,authRequired,items.length]);
 
   useEffect(() => {
     if (!orderPlaced && items.length === 0) {
@@ -210,18 +223,18 @@ export default function CheckoutPage() {
     }
 
     if (formData.paymentMethod === 'RAZORPAY') {
-      return `Pay with Razorpay Rs. ${getTotalPrice().toFixed(2)}`;
+      return `Pay with Razorpay Rs. ${checkoutTotal.toFixed(2)}`;
     }
 
     if (formData.paymentMethod === 'STRIPE') {
-      return `Pay with Stripe Rs. ${getTotalPrice().toFixed(2)}`;
+      return `Pay with Stripe Rs. ${checkoutTotal.toFixed(2)}`;
     }
 
     if (formData.paymentMethod === 'UPI') {
-      return `Place UPI Order Rs. ${getTotalPrice().toFixed(2)}`;
+      return `Place UPI Order Rs. ${checkoutTotal.toFixed(2)}`;
     }
 
-    return `Place COD Order Rs. ${getTotalPrice().toFixed(2)}`;
+    return `Place COD Order Rs. ${checkoutTotal.toFixed(2)}`;
   }
 
   const handleRazorpayPayment = async (payload: any) => {
@@ -324,6 +337,7 @@ export default function CheckoutPage() {
 
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    if(!currentQuote){setError(quoteError||'Waiting for verified checkout quote.');return;}
     setLoading(true);
     setError('');
 
@@ -359,7 +373,8 @@ export default function CheckoutPage() {
           paymentMethod: formData.paymentMethod,
           termsAccepted: formData.termsAccepted,
           codTermsAccepted: formData.codTermsAccepted,
-          totalAmount: getTotalPrice(),
+          totalAmount: checkoutTotal,
+          quotedTotal: currentQuote.total,
         }),
       });
 
@@ -633,7 +648,7 @@ export default function CheckoutPage() {
 
                 {error && <p className="text-sm text-red-600">{error}</p>}
 
-                <Button type="submit" className="w-full" disabled={loading}>
+                <Button type="submit" className="w-full" disabled={loading || !currentQuote}>
                   {getSubmitText()}
                 </Button>
               </form>
@@ -674,26 +689,27 @@ export default function CheckoutPage() {
               <div className="mt-6 space-y-3">
                 <div className="flex justify-between text-slate-600">
                   <span>Subtotal</span>
-                  <span>Rs. {getTotalPrice().toFixed(2)}</span>
+                  <span>{currentQuote ? `Rs. ${currentQuote.productSubtotal.toFixed(2)}` : 'Awaiting quote'}</span>
                 </div>
                 <div className="flex justify-between text-slate-600">
                   <span>Shipping</span>
                   <span className="text-green-600">
-                    Included (Rs. {deliveryIncluded.toFixed(2)})
+                    {currentQuote ? `Rs. ${currentQuote.deliveryCharge.toFixed(2)} extra; Rs. ${deliveryIncluded.toFixed(2)} included in item prices` : 'Awaiting verified quote'}
                   </span>
                 </div>
                 <div className="flex justify-between text-slate-600">
-                  <span>Tax</span>
-                  <span>Calculated at checkout</span>
+                  <span>Packing</span>
+                  <span>Included in item prices</span>
                 </div>
               </div>
 
               <div className="mt-6 border-t border-gray-200 pt-4">
                 <div className="flex justify-between text-lg font-bold text-slate-900">
                   <span>Total</span>
-                  <span className="text-pink-600">Rs. {getTotalPrice().toFixed(2)}</span>
+                  <span className="text-pink-600">{currentQuote ? `Rs. ${checkoutTotal.toFixed(2)}` : 'Awaiting quote'}</span>
                 </div>
               </div>
+              {quoteError && <p role="alert" className="text-red-600">{quoteError}</p>}
             </div>
           </div>
         </div>

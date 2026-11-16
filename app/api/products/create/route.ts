@@ -4,6 +4,7 @@ import {
   shouldUseLocalSqliteAuth,
 } from '@/lib/local-sqlite-auth';
 import { calculateMarketplacePricing } from '@/lib/pricing';
+import { CommercialPolicyError, policyForProduct } from '@/lib/commercial-policy';
 import { getCommissionPercent } from '@/lib/payouts';
 import { getStockStatus } from '@/lib/inventory';
 import { getAuthSession } from '@/lib/session-cookies';
@@ -82,6 +83,7 @@ export async function POST(request: Request) {
       ? {
           id: localUser.vendorProfile.id,
           status: localUser.vendorProfile.status,
+          metadata: localUser.vendorProfile.metadata,
         }
       : isAdmin
         ? await prisma.vendor.findUnique({
@@ -122,6 +124,7 @@ export async function POST(request: Request) {
         : platformCommissionPercent;
 
     const pricing = calculateMarketplacePricing({
+      ...(editing ? { commercialPolicy: policyForProduct(vendor.metadata, vendor.id, productId) ?? undefined } : {}),
       price,
       mrp,
       vendorPrice,
@@ -338,6 +341,7 @@ export async function POST(request: Request) {
     const product = acceptance ? await database.catalogAcceptanceTransaction(request, operation, save) : await prisma.$transaction(save);
     return NextResponse.json(product, { status: editing ? 200 : 201 });
   } catch (error) {
+    if (error instanceof CommercialPolicyError) return NextResponse.json({ error: error.message }, { status: 400 });
     if (acceptance) return NextResponse.json({ error: acceptanceDenied }, { status: 403 });
     if (isMissingCatalogSchema(error)) return catalogMigrationRequired();
     console.error('Product creation error:', error);

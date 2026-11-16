@@ -1,4 +1,6 @@
+import { commercialUnitAmounts, validateCommercialPolicy, type CommercialPolicy } from './commercial-policy';
 export type MarketplacePricingInput = {
+  commercialPolicy?: CommercialPolicy;
   price?: number | string | null;
   mrp?: number | string | null;
   vendorPrice?: number | string | null;
@@ -115,6 +117,18 @@ export function calculateDeliveryCharge(input: {
 export function calculateMarketplacePricing(
   input: MarketplacePricingInput,
 ): MarketplacePricing {
+  if (input.commercialPolicy) {
+    const p = validateCommercialPolicy(input.commercialPolicy, input.commercialPolicy.vendorId, input.commercialPolicy.productId);
+    const a = commercialUnitAmounts(p);
+    const mrp = toNumber(input.mrp);
+    if (mrp !== null && mrp < p.customerPrice) throw new RangeError('MRP is below customer price.');
+    return {mrp: mrp ?? p.customerPrice, vendorPrice:a.vendorBase, sellingPrice:a.customerPrice,
+      discountPercent:mrp ? percent((mrp-a.customerPrice)/mrp*100) : 0,discountAmount:mrp ? money(mrp-a.customerPrice) : 0,
+      platformCommissionPercent:a.vendorBase ? percent(a.commission/a.vendorBase*100) : 0,
+      platformCommissionAmount:a.commission,packagingCharge:a.packaging,packageSize:input.packageSize ?? 'AUTO',
+      weightGrams:toNumber(input.weightGrams) ?? 0,fragile:toBoolean(input.fragile),shippingCharge:0,codCharge:0,
+      finalCustomerPrice:a.customerPrice,vendorPayout:a.vendorPayout};
+  }
   const commissionPercent = Math.max(
     0,
     toNumber(input.platformCommissionPercent) ?? 10,

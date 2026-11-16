@@ -8,6 +8,7 @@ import {
 } from '@/lib/fallback-catalog';
 import { adjustProductStock, ensureProductInventory } from '@/lib/inventory';
 import { calculateMarketplacePricing } from '@/lib/pricing';
+import { policyForProduct } from '@/lib/commercial-policy';
 import { adminProductFinancialPatch } from '@/lib/admin-product-financials';
 import type { ProductVariantRow } from '@/lib/variants';
 
@@ -292,6 +293,7 @@ export async function PUT(
       shippingCharge !== undefined ||
       codCharge !== undefined
         ? calculateMarketplacePricing({
+            commercialPolicy: policyForProduct(manager.user.vendorProfile?.metadata, product.vendorId, product.id) ?? undefined,
             price: price !== undefined ? price : product.price,
             mrp: mrp !== undefined ? mrp : product.mrp,
             vendorPrice:

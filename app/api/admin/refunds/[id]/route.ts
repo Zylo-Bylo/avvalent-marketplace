@@ -43,6 +43,13 @@ export async function PATCH(
     return NextResponse.json({ error: 'Return request not found' }, { status: 404 });
   }
 
+  // The legacy executor debits the whole saved payout and has no partial-unit,
+  // courier or GST-credit-note posting model. Never apply it to policy orders.
+  const policyOrder = await prisma.order.findUnique({ where: { id: refundRequest.orderId }, select: { commercialSnapshot: true } });
+  if (policyOrder?.commercialSnapshot && (status === 'REFUNDED' || status === 'REFUND_PENDING')) {
+    return NextResponse.json({ error: 'Commercial return settlement requires reviewed Finance mapping; use the saved-snapshot quote. No refund status or ledger changed.' }, { status: 409 });
+  }
+
   await prisma.$executeRaw`
     UPDATE "ReturnRefundRequest"
     SET
@@ -76,7 +83,7 @@ export async function PATCH(
       const refundAmount = updatedOrder.items.reduce((sum, item) => {
         return (
           sum +
-          Number(item.vendorPayout || item.vendorPrice || item.price || 0) *
+          Number(item.vendorPayout ?? item.vendorPrice ?? item.price ?? 0) *
             Number(item.quantity || 0)
         );
       }, 0);

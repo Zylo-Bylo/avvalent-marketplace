@@ -87,6 +87,7 @@ vi.mock("@/lib/variants", () => ({
 }));
 
 import { POST as createOrder } from "@/app/api/orders/create/route";
+import { POST as quoteOrder } from "@/app/api/orders/quote/route";
 
 function checkoutRequest(paymentMethod: "COD" | "UPI") {
   return new Request("http://localhost/api/orders/create", {
@@ -202,4 +203,20 @@ describe("order creation API route", () => {
     expect(mocks.reserveStockForOrder).toHaveBeenCalledWith("order-1");
     expect(mocks.notifyOrderPlaced).toHaveBeenCalledWith(["order-1"], "UPI order");
   });
+
+  function commercialRequest(quantity:number,delivery:number|null=60){
+    const policy={version:'synthetic-terms-v1',effectiveAt:'2026-01-01T00:00:00+05:30',vendorId:'vendor-1',productId:'product-1',customerPrice:370,vendorBaseGstInclusive:160,packaging:8,commission:16,commissionGstPercent:null,freeDeliveryThreshold:1000,paidForwardDelivery:delivery,reversePickup:60,replacementDelivery:60};
+    mocks.prisma.product.findMany.mockResolvedValue([{id:'product-1',vendorId:'vendor-1',price:370,mrp:400,vendorPrice:160,vendorPayout:160,packagingCharge:8,platformCommissionAmount:16,vendor:{metadata:{commercialPolicies:{'product-1':policy}}}}]);
+    return new Request('http://localhost/api/orders/create',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({items:[{id:'product-1',quantity,price:1}],address:'Synthetic road',city:'Test',state:'Test',zipCode:'400001',phone:'9876543210',paymentMethod:'COD',termsAccepted:true,codTermsAccepted:true,totalAmount:1})});
+  }
+  it.each([[6,2280,60],[7,2590,0]])('matches server quote and saved settlement for %i bottles',async(q,total,delivery)=>{
+    const request=commercialRequest(q);const response=await quoteOrder(request.clone());expect(response.status).toBe(200);const quote=await response.json();expect(quote).toMatchObject({total,deliveryCharge:delivery});expect(JSON.stringify(quote)).not.toMatch(/vendorBase|commission|168/);
+    expect((await createOrder(request)).status).toBe(201);
+    const data=mocks.prisma.order.create.mock.calls[0][0].data;
+    expect(data.totalAmount).toBe(total);expect(data.commercialSnapshot).toMatchObject({vendorBaseSubtotal:160*q,deliveryCharge:delivery,vendorProductAndPacking:168*q});
+    expect(data.items.create[0]).toMatchObject({price:370,vendorPrice:160,vendorPayout:168,packagingCharge:8,platformCommissionAmount:16,shippingCharge:0});
+  });
+  it('does not write orders when paid-delivery terms are pending',async()=>{expect((await createOrder(commercialRequest(1,null))).status).toBe(400);expect(mocks.prisma.order.create).not.toHaveBeenCalled();});
+  it('checks COD against authoritative price before any order write',async()=>{expect((await createOrder(commercialRequest(30))).status).toBe(400);expect(mocks.prisma.order.create).not.toHaveBeenCalled();});
+  it('rejects a stale displayed quote before creating any order',async()=>{const r=commercialRequest(7);const body=await r.json();body.quotedTotal=2589;expect((await createOrder(new Request(r.url,{method:'POST',body:JSON.stringify(body)}))).status).toBe(409);expect(mocks.prisma.order.create).not.toHaveBeenCalled();});
 });

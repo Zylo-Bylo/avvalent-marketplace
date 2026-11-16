@@ -1,5 +1,6 @@
 import { randomUUID } from 'crypto';
 import { prisma } from '@/lib/prisma';
+import { readCommercialSnapshot } from '@/lib/commercial-policy';
 
 export const MINIMUM_PAYOUT_AMOUNT = 500;
 export const RETURN_WINDOW_DAYS = 7;
@@ -352,7 +353,7 @@ export async function rebuildVendorWallet(vendorId: string) {
               numberValue(item.platformCommissionAmount) * quantity,
             payout:
               itemResult.payout +
-              numberValue(item.vendorPayout || item.vendorPrice || item.price) * quantity,
+              numberValue(item.vendorPayout ?? item.vendorPrice ?? item.price) * quantity,
           };
         },
         { grossSales: 0, commission: 0, payout: 0 },
@@ -425,13 +426,20 @@ export async function syncDeliveredOrderForPayout(orderId: string) {
     return null;
   }
 
-  const amount = order.items.reduce((sum, item) => {
+  const goodsAmount = order.items.reduce((sum, item) => {
     return (
       sum +
-      numberValue(item.vendorPayout || item.vendorPrice || item.price) *
+      numberValue(item.vendorPayout ?? item.vendorPrice ?? item.price) *
         numberValue(item.quantity)
     );
   }, 0);
+  const commercial = order.commercialSnapshot ? readCommercialSnapshot(order.commercialSnapshot) : null;
+  if (commercial && (commercial.vendorId !== order.vendorId || Math.abs(goodsAmount - commercial.vendorProductAndPacking) > 0.005)) {
+    throw new Error('Saved commercial payout differs from order snapshot.');
+  }
+  // Collected delivery is a separate recovery; actual courier invoice remains
+  // separately payable and must not be guessed or netted against vendor base.
+  const amount = goodsAmount + (commercial?.deliveryCharge ?? 0);
 
   await createLedgerEntry({
     vendorId: order.vendorId,
