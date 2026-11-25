@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import SavedVendorAmount from '@/components/refunds/SavedVendorAmount';
 import Navbar from "@/components/navbar/Navbar";
 
 type RefundStatus = "PENDING" | "REFUND_PENDING" | "REJECTED" | "REFUNDED";
@@ -49,6 +50,7 @@ type RefundRequest = {
   orderId: string;
   userId: string;
   reason: string;
+  vendorAmount?:number|null;amountStatus?:'AVAILABLE'|'MISSING'|'FINANCE_PENDING';calculationBlocked?:boolean;
   status: RefundStatus;
   adminNote?: string | null;
   refundReference?: string | null;
@@ -304,7 +306,7 @@ export default function AdminRefundsPage() {
                           {money(order?.totalAmount)}
                         </p>
                         <p className="mt-1 text-xs text-stone-500">
-                          Payment: {order?.paymentMethod || "Unknown"}
+                          Customer order total. Payment: {order?.paymentMethod || "Unknown"}
                         </p>
                         <p className="mt-1 text-xs text-stone-500">
                           Ref: {order?.paymentId || "Pending"}
@@ -370,6 +372,7 @@ export default function AdminRefundsPage() {
                       </div>
 
                       <div className="border border-stone-200 p-4">
+                        <SavedVendorAmount vendorAmount={request.vendorAmount} calculationBlocked={request.calculationBlocked} amountStatus={request.amountStatus}/>
                         <label className="text-xs font-bold uppercase tracking-[0.18em] text-stone-500">
                           Admin note
                         </label>
@@ -405,7 +408,7 @@ export default function AdminRefundsPage() {
                           {request.status === "PENDING" && (
                             <button
                               onClick={() => updateRefund(request, "REFUND_PENDING")}
-                              disabled={updatingId === request.id}
+                              disabled={updatingId === request.id||request.calculationBlocked!==false}
                               className="bg-blue-600 px-4 py-2 text-sm font-bold text-white disabled:opacity-60"
                             >
                               Approve
@@ -414,7 +417,7 @@ export default function AdminRefundsPage() {
                           {request.status === "REFUND_PENDING" && (
                             <button
                               onClick={() => updateRefund(request, "REFUNDED")}
-                              disabled={updatingId === request.id}
+                              disabled={updatingId === request.id||request.calculationBlocked!==false}
                               className="bg-green-600 px-4 py-2 text-sm font-bold text-white disabled:opacity-60"
                             >
                               Mark Refunded

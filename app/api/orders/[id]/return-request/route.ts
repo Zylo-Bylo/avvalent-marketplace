@@ -1,14 +1,13 @@
 import { NextResponse } from 'next/server';
 import {
   createReturnId,
-  ensureReturnRefundTable,
+  returnFailure,
 } from '@/lib/returns';
 import { prisma } from '@/lib/prisma';
 import { getAuthSession } from '@/lib/session-cookies';
 import {
   ALLOWED_RETURN_REASONS,
   calculateReturnRisk,
-  ensureTrustTables,
   getOrderTrustSnapshot,
   isAllowedReturnReason,
   createTrustId,
@@ -34,8 +33,6 @@ async function getUserId() {
 }
 
 async function getExistingRequest(orderId: string) {
-  await ensureReturnRefundTable();
-  await ensureTrustTables();
 
   const rows = await prisma.$queryRaw<ReturnRequestRow[]>`
     SELECT * FROM "ReturnRefundRequest"
@@ -50,6 +47,7 @@ export async function GET(
   request: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
+  try {
   const userId = await getUserId();
   if (!userId) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
@@ -66,12 +64,14 @@ export async function GET(
   }
 
   return NextResponse.json({ request: await getExistingRequest(id) });
+  } catch(error) {const f=returnFailure(error);return NextResponse.json(f.body,{status:f.status});}
 }
 
 export async function POST(
   request: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
+  try {
   const userId = await getUserId();
   if (!userId) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
@@ -138,7 +138,7 @@ export async function POST(
     );
   }
 
-  const trust = await getOrderTrustSnapshot(id);
+  const trust = await getOrderTrustSnapshot(id,false);
   const verification = trust.verification as
     | {
         verifiedDelivered?: boolean;
@@ -264,10 +264,11 @@ export async function POST(
 
   return NextResponse.json({
     request: created,
-    trust: await getOrderTrustSnapshot(id),
+    trust: await getOrderTrustSnapshot(id,false),
     message:
       risk.riskLevel === 'LOW'
         ? 'Return request submitted with low risk and marked for fast approval.'
         : 'Return request submitted. Admin/vendor will review the evidence.',
   });
+  } catch(error) {const f=returnFailure(error);return NextResponse.json(f.body,{status:f.status});}
 }
