@@ -1,3 +1,4 @@
+import {changePaymentStock,lockPaymentOrders} from './payment-stock';
 import { randomUUID } from 'crypto';
 import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
@@ -362,39 +363,14 @@ export async function ensureProductInventory(
 
 export async function releaseExpiredReservations() {
   await ensureInventorySchema();
-  const reservations = await prisma.$queryRaw<
-    Array<{ id: string; productId: string; quantity: number }>
-  >`
-    SELECT "id", "productId", "quantity" FROM "StockReservation"
-    WHERE "status" = 'RESERVED' AND "expiresAt" < CURRENT_TIMESTAMP
-  `;
-
-  for (const reservation of reservations) {
-    const inventory = await ensureProductInventory(reservation.productId);
-    const oldReserved = toInt(inventory.reservedStock);
-    const nextReserved = Math.max(0, oldReserved - toInt(reservation.quantity));
-    await prisma.$executeRaw`
-      UPDATE "Inventory"
-      SET "reservedStock" = ${nextReserved}, "updatedAt" = CURRENT_TIMESTAMP
-      WHERE "id" = ${inventory.id}
-    `;
-    await prisma.$executeRaw`
-      UPDATE "StockReservation"
-      SET "status" = 'EXPIRED', "updatedAt" = CURRENT_TIMESTAMP
-      WHERE "id" = ${reservation.id}
-    `;
-    const updated = { ...inventory, reservedStock: nextReserved };
-    await writeInventoryStatus(updated);
-    await createMovement({
-      productId: inventory.productId,
-      vendorId: inventory.vendorId,
-      type: 'RESERVATION_RELEASED',
-      quantity: reservation.quantity,
-      oldStock: oldReserved,
-      newStock: nextReserved,
-      reason: 'Checkout reservation expired.',
-    });
-  }
+  const rows=await prisma.$queryRaw<{orderId:string}[]>`SELECT DISTINCT "orderId" FROM "StockReservation" WHERE "status"='RESERVED' AND "expiresAt" <= CURRENT_TIMESTAMP AT TIME ZONE 'UTC' AND "orderId" IS NOT NULL`;
+  for(const {orderId} of rows)await prisma.$transaction(async tx=>{
+    await lockPaymentOrders(tx,[orderId]);
+    const expired=await tx.$queryRaw<{id:string}[]>`SELECT "id" FROM "StockReservation" WHERE "orderId"=${orderId} AND "status"='RESERVED' AND "expiresAt" <= CURRENT_TIMESTAMP AT TIME ZONE 'UTC'`;
+    if(!expired.length)return;
+    await changePaymentStock(tx,[orderId],'EXPIRED');
+    await tx.order.updateMany({where:{id:orderId,status:'PENDING',paymentMethod:{in:['STRIPE','RAZORPAY']}},data:{status:'CANCELLED',statusNote:'Payment reservation expired. Late payment requires reconciliation.'}});
+  });
 }
 
 export async function getInventoryByProducts(productIds: string[]) {
@@ -455,104 +431,32 @@ export async function validateCartStock(items: CartStockItem[]) {
   return { ok: true as const };
 }
 
-export async function reserveStockForOrder(orderId: string) {
+export async function reserveStockForOrder(orderId:string) {
   await releaseExpiredReservations();
-  const order = await prisma.order.findUnique({
-    where: { id: orderId },
-    include: { items: { include: { product: true } } },
-  });
-
-  if (!order) {
-    throw new Error('Order not found.');
-  }
-
-  const expiresAt = addMinutes(RESERVATION_MINUTES);
-  for (const item of order.items) {
-    const inventory = await ensureProductInventory(item.productId);
-    const quantity = toInt(item.quantity, 1);
-    const availableStock = toInt(inventory.availableStock);
-
-    if (!inventory.allowBackorder && !inventory.isPreOrder && quantity > availableStock) {
-      throw new Error(`Only ${availableStock} units available now for ${item.product?.name || item.productId}.`);
+  const order=await prisma.order.findUnique({where:{id:orderId},include:{items:true}});
+  if(!order)throw Error('Order not found');
+  for(const id of [...new Set(order.items.map(i=>i.productId))].sort())await ensureProductInventory(id);
+  await prisma.$transaction(async tx=>{
+    await lockPaymentOrders(tx,[orderId]);
+    const current=await tx.order.findUnique({where:{id:orderId},include:{items:true}});
+    if(!current||current.status!=='PENDING')throw Error('Order is not awaiting payment');
+    const existing=await tx.$queryRaw<{id:string}[]>`SELECT "id" FROM "StockReservation" WHERE "orderId"=${orderId}`;
+    if(existing.length)throw Error('Reservation already exists');
+    for(const productId of [...new Set(current.items.map(i=>i.productId))].sort()) {
+      const rows=await tx.$queryRaw<InventoryRow[]>`SELECT * FROM "Inventory" WHERE "productId"=${productId} FOR UPDATE`;
+      const inv=rows[0],quantity=current.items.filter(i=>i.productId===productId).reduce((sum,i)=>sum+i.quantity,0);
+      if(!inv||quantity<1||(!inv.allowBackorder&&!inv.isPreOrder&&inv.currentStock-inv.reservedStock<quantity))throw Error('Insufficient stock');
+      const reserved=inv.reservedStock+quantity;
+      const status=getStockStatus({...inv,reservedStock:reserved});
+      await tx.$executeRaw`UPDATE "Inventory" SET "reservedStock"=${reserved},"availableStock"=${Math.max(0,inv.currentStock-reserved)},"stockStatus"=${status},"updatedAt"=CURRENT_TIMESTAMP WHERE "id"=${inv.id}`;
+      await tx.$executeRaw`INSERT INTO "StockReservation" ("id","productId","orderId","quantity","status","expiresAt","createdAt","updatedAt") VALUES (${randomUUID()},${productId},${orderId},${quantity},'RESERVED',${addMinutes(RESERVATION_MINUTES)},CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)`;
+      await tx.$executeRaw`INSERT INTO "StockMovement" ("id","productId","vendorId","type","quantity","oldStock","newStock","reason","orderId","createdAt") VALUES (${randomUUID()},${productId},${inv.vendorId},'RESERVED',${quantity},${inv.reservedStock},${reserved},'Checkout reservation',${orderId},CURRENT_TIMESTAMP)`;
     }
-
-    const nextReserved = toInt(inventory.reservedStock) + quantity;
-    await prisma.$executeRaw`
-      UPDATE "Inventory"
-      SET "reservedStock" = ${nextReserved}, "updatedAt" = CURRENT_TIMESTAMP
-      WHERE "id" = ${inventory.id}
-    `;
-    await prisma.$executeRaw`
-      INSERT INTO "StockReservation" (
-        "id", "productId", "orderId", "quantity", "status", "expiresAt", "createdAt", "updatedAt"
-      ) VALUES (
-        ${randomUUID()}, ${item.productId}, ${orderId}, ${quantity}, 'RESERVED',
-        ${expiresAt}, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
-      )
-    `;
-    await writeInventoryStatus({ ...inventory, reservedStock: nextReserved });
-    await createMovement({
-      productId: item.productId,
-      vendorId: inventory.vendorId,
-      type: 'RESERVED',
-      quantity,
-      oldStock: toInt(inventory.reservedStock),
-      newStock: nextReserved,
-      reason: `Reserved for checkout for ${RESERVATION_MINUTES} minutes.`,
-      orderId,
-    });
-  }
+  });
 }
 
-export async function convertReservedStockToSold(orderIds: string[]) {
-  await releaseExpiredReservations();
-  const orders = await prisma.order.findMany({
-    where: { id: { in: orderIds } },
-    include: { items: { include: { product: true } } },
-  });
-
-  for (const order of orders) {
-    for (const item of order.items) {
-      const inventory = await ensureProductInventory(item.productId);
-      const reservations = await prisma.$queryRaw<Array<{ id: string; quantity: number }>>`
-        SELECT "id", "quantity" FROM "StockReservation"
-        WHERE "orderId" = ${order.id} AND "productId" = ${item.productId} AND "status" = 'RESERVED'
-      `;
-      const reservedQuantity = reservations.reduce((sum, row) => sum + toInt(row.quantity), 0);
-      const quantity = reservedQuantity || toInt(item.quantity, 1);
-      const oldStock = toInt(inventory.currentStock);
-      const nextStock = Math.max(0, oldStock - quantity);
-      const nextReserved = Math.max(0, toInt(inventory.reservedStock) - reservedQuantity);
-
-      await prisma.$executeRaw`
-        UPDATE "Inventory"
-        SET "currentStock" = ${nextStock}, "reservedStock" = ${nextReserved}, "updatedAt" = CURRENT_TIMESTAMP
-        WHERE "id" = ${inventory.id}
-      `;
-      await prisma.$executeRaw`
-        UPDATE "StockReservation"
-        SET "status" = 'CONVERTED', "updatedAt" = CURRENT_TIMESTAMP
-        WHERE "orderId" = ${order.id} AND "productId" = ${item.productId} AND "status" = 'RESERVED'
-      `;
-      const updated = await writeInventoryStatus({
-        ...inventory,
-        currentStock: nextStock,
-        reservedStock: nextReserved,
-      });
-      await createMovement({
-        productId: item.productId,
-        vendorId: inventory.vendorId,
-        type: 'ORDER_PLACED',
-        quantity,
-        oldStock,
-        newStock: nextStock,
-        reason: 'Order payment confirmed.',
-        orderId: order.id,
-      });
-      maybeSendStockAlertsInBackground(updated, item.product?.name || item.productId);
-    }
-    await reduceVariantStockForOrder(order.id);
-  }
+export async function convertReservedStockToSold(_orderIds:string[]) {
+  throw Error('Online payment stock conversion requires the verified payment transaction.');
 }
 
 export async function reduceStockForOrder(orderId: string) {
@@ -641,44 +545,11 @@ export async function restoreStockForOrder(orderId: string, input?: { resellable
   await restoreVariantStockForOrder(orderId);
 }
 
-export async function releaseReservedStockForOrder(orderId: string, input?: { reason?: string }) {
-  await ensureInventorySchema();
-
-  const reservations = await prisma.$queryRaw<
-    Array<{ id: string; productId: string; quantity: number }>
-  >`
-    SELECT "id", "productId", "quantity" FROM "StockReservation"
-    WHERE "orderId" = ${orderId} AND "status" = 'RESERVED'
-  `;
-
-  for (const reservation of reservations) {
-    const inventory = await ensureProductInventory(reservation.productId);
-    const oldReserved = toInt(inventory.reservedStock);
-    const nextReserved = Math.max(0, oldReserved - toInt(reservation.quantity));
-
-    await prisma.$executeRaw`
-      UPDATE "Inventory"
-      SET "reservedStock" = ${nextReserved}, "updatedAt" = CURRENT_TIMESTAMP
-      WHERE "id" = ${inventory.id}
-    `;
-    await prisma.$executeRaw`
-      UPDATE "StockReservation"
-      SET "status" = 'RELEASED', "updatedAt" = CURRENT_TIMESTAMP
-      WHERE "id" = ${reservation.id}
-    `;
-
-    await writeInventoryStatus({ ...inventory, reservedStock: nextReserved });
-    await createMovement({
-      productId: inventory.productId,
-      vendorId: inventory.vendorId,
-      type: 'RESERVATION_RELEASED',
-      quantity: reservation.quantity,
-      oldStock: oldReserved,
-      newStock: nextReserved,
-      reason: input?.reason || 'Checkout reservation released before payment.',
-      orderId,
-    });
-  }
+export async function releaseReservedStockForOrder(orderId:string,_input?:{reason?:string}) {
+  await prisma.$transaction(async tx=>{
+    await lockPaymentOrders(tx,[orderId]);
+    await changePaymentStock(tx,[orderId],'RELEASED');
+  });
 }
 
 export async function adjustProductStock(input: {

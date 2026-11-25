@@ -1,5 +1,6 @@
-import Razorpay from 'razorpay';
-import Stripe from 'stripe';
+import {preparePaymentAttempt,bindProviderOrder} from '@/lib/payment-state';
+import {razorpayRequest,stripeClient} from '@/lib/payment-provider';
+import {changePaymentStock,lockPaymentOrders} from '@/lib/payment-stock';
 import { NextResponse } from 'next/server';
 import { verifyCheckoutAuthToken } from '@/lib/checkout-auth-token';
 import { signOrderAccessToken } from '@/lib/order-access-token';
@@ -10,7 +11,6 @@ import { commercialCheckoutQuotes } from '@/lib/checkout-commercial';
 import { CommercialPolicyError, commercialUnitAmounts } from '@/lib/commercial-policy';
 import { getAuthSession } from '@/lib/session-cookies';
 import {
-  releaseReservedStockForOrder,
   reduceStockForOrder,
   reserveStockForOrder,
   validateCartStock,
@@ -50,31 +50,16 @@ function hasValidIndianPhone(value: string) {
   return digits.length >= 10 && digits.length <= 12;
 }
 
-async function cancelPendingOnlineOrders(orderIds: string[], reason: string) {
-  if (!orderIds.length) {
-    return;
-  }
-
-  await prisma.order.updateMany({
-    where: {
-      id: { in: orderIds },
-      status: 'PENDING',
-    },
-    data: {
-      status: 'CANCELLED',
-      statusNote: reason,
-    },
+async function cancelPendingOnlineOrders(orderIds:string[],reason:string) {
+  if(!orderIds.length)return;
+  await prisma.$transaction(async tx=>{
+    await lockPaymentOrders(tx,orderIds);
+    const pending=await tx.order.findMany({where:{id:{in:orderIds},status:'PENDING'},select:{id:true}});
+    const ids=pending.map(o=>o.id);if(!ids.length)return;
+    await changePaymentStock(tx,ids,'RELEASED');
+    await tx.order.updateMany({where:{id:{in:ids},status:'PENDING'},data:{status:'CANCELLED',statusNote:reason}});
   });
-
-  await Promise.all(
-    orderIds.map((orderId) =>
-      releaseReservedStockForOrder(orderId, {
-        reason,
-      }),
-    ),
-  );
 }
-
 function notifyOrderPlacedInBackground(orderIds: string[], source: string) {
   void notifyOrderPlaced(orderIds, source).catch((error) => {
     console.error(`${source} notification failed:`, error);
@@ -342,6 +327,7 @@ export async function POST(request: Request) {
     const amountInPaise = Math.round(totalOrderAmount * 100);
 
     if (paymentMethod === 'RAZORPAY' && amountInPaise < 100) {
+      await cancelPendingOnlineOrders(orderIds,'Payment amount below provider minimum.');
       return NextResponse.json(
         { error: 'Razorpay minimum payment amount is Rs. 1.00.' },
         { status: 400 }
@@ -383,14 +369,11 @@ export async function POST(request: Request) {
     }
 
     if (paymentMethod === 'RAZORPAY') {
-      const razorpay = new Razorpay({
-        key_id: razorpayKeyId,
-        key_secret: razorpaySecret,
-      });
 
       let razorpayOrder;
       try {
-        razorpayOrder = await razorpay.orders.create({
+        const attempt=await preparePaymentAttempt('RAZORPAY',orderIds,session.userId);
+        razorpayOrder = await razorpayRequest('orders',{
           amount: amountInPaise,
           currency: 'INR',
           receipt: order.id,
@@ -398,10 +381,12 @@ export async function POST(request: Request) {
           notes: {
             orderId: order.id,
             orderIds: orderIds.join(','),
+            paymentAttemptId:attempt.id,
           },
         });
+        await bindProviderOrder(attempt.id,razorpayOrder.id,Number(razorpayOrder.amount),razorpayOrder.currency);
       } catch (error: any) {
-        console.error('Razorpay order creation failed:', error);
+        console.error('Razorpay creation/binding failed; no automatic create retry.');
         await cancelPendingOnlineOrders(
           orderIds,
           'Razorpay order could not be created. Stock reservation released.',
@@ -442,39 +427,24 @@ export async function POST(request: Request) {
       }
 
       const baseUrl = process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000';
-      const stripe = new Stripe(stripeSecretKey, { apiVersion: '2022-11-15' });
+      const stripe = stripeClient();
 
-      let session;
+      let providerSession;
       try {
-        session = await stripe.checkout.sessions.create({
+        const attempt=await preparePaymentAttempt('STRIPE',orderIds,session.userId);
+        providerSession = await stripe.checkout.sessions.create({
           mode: 'payment',
           payment_method_types: ['card'],
           success_url: `${baseUrl}/order/${order.id}?placed=1&session_id={CHECKOUT_SESSION_ID}`,
           cancel_url: `${baseUrl}/cart`,
-          metadata: {
-            orderId: order.id,
-            orderIds: orderIds.join(','),
-          },
-          line_items: items.map((item: CartItem) => {
-            const product = products.find((p) => p.id === String(item.productId || item.id));
-            const variant = variants.find((entry) => entry.id === item.variantId);
-
-            return {
-              price_data: {
-                currency: 'INR',
-                product_data: {
-                  name: product?.name || item.name,
-                },
-                unit_amount: Math.round((variant?.price ?? product?.price ?? 0) * 100),
-              },
-              quantity: item.quantity,
-            };
-          }).concat([...commercialQuotes].flatMap(([vendorId, q]) => q && q.deliveryCharge > 0 ? [{
-            price_data: { currency: 'INR', product_data: { name: `Vendor delivery ${vendorId}` }, unit_amount: Math.round(q.deliveryCharge * 100) }, quantity: 1,
-          }] : [])),
+          metadata: {orderId:order.id,orderIds:orderIds.join(','),paymentAttemptId:attempt.id},
+          payment_intent_data:{metadata:{paymentAttemptId:attempt.id}},
+          // Charge the server-saved total, including saved delivery/packaging.
+          line_items:createdOrders.map(saved=>({price_data:{currency:'INR',product_data:{name:'Zylo-Buylo order '+saved.id},unit_amount:Math.round(saved.totalAmount*100)},quantity:1})),
         });
+        await bindProviderOrder(attempt.id,providerSession.id,providerSession.amount_total!,providerSession.currency!);
       } catch (error) {
-        console.error('Stripe checkout session creation failed:', error);
+        console.error('Stripe creation/binding failed; no automatic create retry.');
         await cancelPendingOnlineOrders(
           orderIds,
           'Stripe checkout could not be created. Stock reservation released.',
@@ -491,7 +461,7 @@ export async function POST(request: Request) {
           orderIds,
           orderAccessToken,
           paymentMethod,
-          paymentUrl: session.url,
+          paymentUrl: providerSession.url,
         },
         { status: 201 }
       );

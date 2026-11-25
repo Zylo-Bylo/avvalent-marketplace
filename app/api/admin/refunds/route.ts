@@ -53,6 +53,7 @@ export async function GET(request: NextRequest) {
 
   const requests = filteredRows.map((row) => ({
     ...row,
+    providerRefundStatus: 'NOT_VERIFIED',
     order: orders.find((order) => order.id === row.orderId) || null,
     ...vendorAmountView(orders.find(order=>order.id===row.orderId)),
   }));

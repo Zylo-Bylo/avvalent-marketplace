@@ -1,233 +1,26 @@
-import Razorpay from 'razorpay';
-import Stripe from 'stripe';
-import crypto from 'crypto';
-import { NextResponse } from 'next/server';
-import { notifyOrderPlaced } from '@/lib/order-notifications';
-import { prisma } from '@/lib/prisma';
-import { getAuthSession } from '@/lib/session-cookies';
-import { convertReservedStockToSold } from '@/lib/inventory';
-
-interface ConfirmPayload {
-  orderId: string;
-  orderIds?: string[];
-  paymentMethod: 'RAZORPAY' | 'STRIPE';
-  sessionId?: string;
-  razorpayPaymentId?: string;
-  razorpayOrderId?: string;
-  razorpaySignature?: string;
-}
-
-async function getAuthenticatedUserId() {
-  const session = await getAuthSession();
-  return session?.userId || null;
-}
-
-function getTargetOrderIds(orderId: string, orderIds?: string[]) {
-  return Array.from(new Set(orderIds?.length ? orderIds : [orderId]));
-}
-
-function verifyRazorpaySignature(input: {
-  razorpayOrderId: string;
-  razorpayPaymentId: string;
-  razorpaySignature: string;
-  secret: string;
-}) {
-  const expected = crypto
-    .createHmac('sha256', input.secret)
-    .update(`${input.razorpayOrderId}|${input.razorpayPaymentId}`)
-    .digest('hex');
-
-  return expected === input.razorpaySignature;
-}
-
-async function fetchRazorpayOrderIds(razorpayOrderId: string) {
-  const razorpayKeyId = process.env.RAZORPAY_KEY_ID;
-  const razorpaySecret = process.env.RAZORPAY_KEY_SECRET;
-
-  if (!razorpayKeyId || !razorpaySecret) {
-    throw new Error('Razorpay credentials are not configured');
-  }
-
-  const razorpay = new Razorpay({
-    key_id: razorpayKeyId,
-    key_secret: razorpaySecret,
-  });
-  const razorpayOrder = (await razorpay.orders.fetch(razorpayOrderId)) as any;
-  const ids = String(
-    razorpayOrder.notes?.orderIds ||
-      razorpayOrder.notes?.orderId ||
-      razorpayOrder.receipt ||
-      '',
-  )
-    .split(',')
-    .map((id) => id.trim())
-    .filter(Boolean);
-
-  return ids;
-}
-
-async function loadOrders(orderIds: string[]) {
-  const orders = await prisma.order.findMany({
-    where: { id: { in: orderIds } },
-    include: { items: true },
-  });
-
-  if (orders.length !== orderIds.length) {
-    return null;
-  }
-
-  return orders;
-}
-
-export async function POST(request: Request) {
+import {recordVerifiedPayment} from '@/lib/payment-notifications';
+import {NextResponse} from 'next/server';
+import {getAuthSession} from '@/lib/session-cookies';
+import {PaymentError} from '@/lib/payment-state';
+import {razorpayRequest,stripeClient,verifyPaymentHmac} from '@/lib/payment-provider';
+export async function POST(request:Request) {
   try {
-    const body = (await request.json()) as ConfirmPayload;
-    const { orderId, orderIds, paymentMethod, sessionId, razorpayPaymentId, razorpayOrderId, razorpaySignature } = body;
-
-    if (!orderId || !paymentMethod) {
-      return NextResponse.json({ error: 'Missing confirmation details' }, { status: 400 });
-    }
-
-    const userId = await getAuthenticatedUserId();
-    const targetOrderIds = getTargetOrderIds(orderId, orderIds);
-
-    if (paymentMethod === 'RAZORPAY') {
-      if (!razorpayPaymentId || !razorpayOrderId || !razorpaySignature) {
-        return NextResponse.json({ error: 'Missing Razorpay payment details' }, { status: 400 });
-      }
-
-      const razorpaySecret = process.env.RAZORPAY_KEY_SECRET;
-      if (!razorpaySecret) {
-        return NextResponse.json({ error: 'Razorpay credentials are not configured' }, { status: 500 });
-      }
-
-      if (
-        !verifyRazorpaySignature({
-          razorpayOrderId,
-          razorpayPaymentId,
-          razorpaySignature,
-          secret: razorpaySecret,
-        })
-      ) {
-        return NextResponse.json({ error: 'Invalid Razorpay signature' }, { status: 400 });
-      }
-
-      const razorpayMetadataOrderIds = await fetchRazorpayOrderIds(razorpayOrderId);
-      if (
-        razorpayMetadataOrderIds.length === 0 ||
-        targetOrderIds.some((id) => !razorpayMetadataOrderIds.includes(id))
-      ) {
-        return NextResponse.json(
-          { error: 'Razorpay order does not match this website order.' },
-          { status: 400 },
-        );
-      }
-
-      const orders = await loadOrders(targetOrderIds);
-      if (!orders) {
-        return NextResponse.json({ error: 'Order not found' }, { status: 404 });
-      }
-
-      if (userId && orders.some((order) => order.userId !== userId)) {
-        return NextResponse.json({ error: 'Unauthorized' }, { status: 403 });
-      }
-
-      const order = orders.find((item) => item.id === orderId) || orders[0];
-      if (orders.every((item) => item.status === 'PAID')) {
-        return NextResponse.json({ order, orders, message: 'Order already paid' }, { status: 200 });
-      }
-
-      const updated = await prisma.order.updateMany({
-        where: { id: { in: targetOrderIds } },
-        data: {
-          status: 'PAID',
-          paymentId: razorpayPaymentId,
-          statusNote: 'Payment received. Vendor can now prepare shipment.',
-        },
-      });
-      if (updated.count > 0) {
-        await convertReservedStockToSold(targetOrderIds);
-        await notifyOrderPlaced(targetOrderIds, 'Razorpay paid order');
-      }
-      const updatedOrder = await prisma.order.findUnique({
-        where: { id: order.id },
-        include: { items: true },
-      });
-
-      return NextResponse.json({ order: updatedOrder, message: 'Razorpay payment confirmed' }, { status: 200 });
-    }
-
-    if (!userId) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    }
-
-    const orders = await loadOrders(targetOrderIds);
-    if (!orders) {
-      return NextResponse.json({ error: 'Order not found' }, { status: 404 });
-    }
-
-    if (orders.some((order) => order.userId !== userId)) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 403 });
-    }
-
-    const order = orders.find((item) => item.id === orderId) || orders[0];
-    if (orders.every((item) => item.status === 'PAID')) {
-      return NextResponse.json({ order, orders, message: 'Order already paid' }, { status: 200 });
-    }
-
-    if (paymentMethod === 'STRIPE') {
-      if (!sessionId) {
-        return NextResponse.json({ error: 'Missing Stripe session ID' }, { status: 400 });
-      }
-
-      const stripeSecretKey = process.env.STRIPE_SECRET_KEY;
-      if (!stripeSecretKey) {
-        return NextResponse.json({ error: 'Stripe credentials are not configured' }, { status: 500 });
-      }
-
-      const stripe = new Stripe(stripeSecretKey, { apiVersion: '2022-11-15' });
-      const session = await stripe.checkout.sessions.retrieve(sessionId, {
-        expand: ['payment_intent'],
-      });
-
-      if (session.payment_status !== 'paid') {
-        return NextResponse.json({ error: 'Stripe payment is not complete' }, { status: 400 });
-      }
-
-      const sessionOrderIds = String(session.metadata?.orderIds || session.metadata?.orderId || '')
-        .split(',')
-        .map((id) => id.trim())
-        .filter(Boolean);
-
-      if (!sessionOrderIds.includes(order.id)) {
-        return NextResponse.json({ error: 'Stripe session does not match this order' }, { status: 400 });
-      }
-
-      const paymentIntentId = typeof session.payment_intent === 'string' ? session.payment_intent : session.payment_intent?.id;
-
-      const updated = await prisma.order.updateMany({
-        where: { id: { in: targetOrderIds } },
-        data: {
-          status: 'PAID',
-          paymentId: paymentIntentId,
-          statusNote: 'Payment received. Vendor can now prepare shipment.',
-        },
-      });
-      if (updated.count > 0) {
-        await convertReservedStockToSold(targetOrderIds);
-        await notifyOrderPlaced(targetOrderIds, 'Stripe paid order');
-      }
-      const updatedOrder = await prisma.order.findUnique({
-        where: { id: order.id },
-        include: { items: true },
-      });
-
-      return NextResponse.json({ order: updatedOrder, message: 'Stripe payment confirmed' }, { status: 200 });
-    }
-
-    return NextResponse.json({ error: 'Unsupported payment method' }, { status: 400 });
-  } catch (error) {
-    console.error('Payment confirmation error:', error);
-    return NextResponse.json({ error: 'Failed to confirm payment' }, { status: 500 });
-  }
+    const user=await getAuthSession();if(!user?.userId)return NextResponse.json({error:'Unauthorized'},{status:401});
+    const body=await request.json(),orderIds=body.orderIds??[body.orderId];
+    if(!Array.isArray(orderIds)||!orderIds.length||orderIds.length>50||orderIds.some((id:unknown)=>typeof id!=='string')||!orderIds.includes(body.orderId))throw new PaymentError('Invalid order selection',400);
+    let result;
+    if(body.paymentMethod==='RAZORPAY') {
+      if(typeof body.razorpayOrderId!=='string'||typeof body.razorpayPaymentId!=='string'||!verifyPaymentHmac(body.razorpayOrderId+'|'+body.razorpayPaymentId,body.razorpaySignature,process.env.RAZORPAY_KEY_SECRET||''))throw new PaymentError('Invalid payment signature',400);
+      const payment=await razorpayRequest('payments/'+body.razorpayPaymentId);
+      if(payment.id!==body.razorpayPaymentId||payment.order_id!==body.razorpayOrderId||payment.status!=='captured'||payment.captured!==true)throw new PaymentError('Captured payment identity mismatch');
+      result=await recordVerifiedPayment({provider:'RAZORPAY',providerOrderId:payment.order_id,paymentId:payment.id,eventId:'callback:'+payment.id,amount:payment.amount,currency:payment.currency,state:'PAID',orderIds,userId:user.userId});
+    } else if(body.paymentMethod==='STRIPE') {
+      if(typeof body.sessionId!=='string'||!/^cs_[A-Za-z0-9_]+$/.test(body.sessionId))throw new PaymentError('Invalid checkout session',400);
+      const session=await stripeClient().checkout.sessions.retrieve(body.sessionId,{expand:['payment_intent']});
+      const intent=session.payment_intent;
+      if(session.id!==body.sessionId||session.payment_status!=='paid'||!intent||typeof intent==='string'||intent.status!=='succeeded'||intent.currency!==session.currency||intent.amount_received!==session.amount_total)throw new PaymentError('Stripe captured payment mismatch');
+      result=await recordVerifiedPayment({provider:'STRIPE',providerOrderId:session.id,paymentId:intent.id,eventId:'callback:'+session.id,amount:session.amount_total!,currency:session.currency!,state:'PAID',orderIds,userId:user.userId});
+    } else throw new PaymentError('Unsupported payment method',400);
+    return NextResponse.json({...result,message:result.outcome==='RECONCILIATION'?'Payment requires reconciliation; no automatic fulfilment.':'Payment confirmation recorded.'},{status:result.outcome==='RECONCILIATION'?409:200});
+  } catch(error) {return NextResponse.json({error:error instanceof PaymentError?error.message:'Payment confirmation unavailable; retry the same payment after checking its outcome.'},{status:error instanceof PaymentError?error.status:503});}
 }

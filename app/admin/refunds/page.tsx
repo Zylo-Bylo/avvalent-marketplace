@@ -220,7 +220,7 @@ export default function AdminRefundsPage() {
             </p>
           </div>
           <div className="bg-white p-5 shadow">
-            <p className="text-sm font-semibold text-stone-500">Refunded</p>
+            <p className="text-sm font-semibold text-stone-500">Refund recorded locally — provider transfer unverified</p>
             <p className="mt-2 text-3xl font-bold text-[#315c48]">
               {totals.refunded}
             </p>
@@ -420,7 +420,7 @@ export default function AdminRefundsPage() {
                               disabled={updatingId === request.id||request.calculationBlocked!==false}
                               className="bg-green-600 px-4 py-2 text-sm font-bold text-white disabled:opacity-60"
                             >
-                              Mark Refunded
+                              Record local refund
                             </button>
                           )}
                           {request.status !== "REFUNDED" && (

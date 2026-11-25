@@ -1,0 +1,60 @@
+import { randomUUID } from 'node:crypto';
+import { Prisma } from '@prisma/client';
+
+type Tx = Prisma.TransactionClient;
+type Reservation = {id:string;orderId:string;productId:string;quantity:number;expired:boolean};
+type Inventory = {id:string;productId:string;vendorId:string;currentStock:number;reservedStock:number;lowStockThreshold:number;criticalStockThreshold:number;allowBackorder:boolean;isPreOrder:boolean};
+
+export async function lockPaymentOrders(tx:Tx, ids:string[]) {
+  for (const id of [...ids].sort()) await tx.$queryRaw`SELECT "id" FROM "Order" WHERE "id"=${id} FOR UPDATE`;
+}
+
+// Caller owns the Order locks. Inventory is always locked in product-ID order.
+export async function changePaymentStock(tx:Tx, ids:string[], action:'SOLD'|'RELEASED'|'EXPIRED') {
+  if(!ids.length)throw Error('PAYMENT_ORDER_SELECTION_REQUIRED');
+  const reservations = await tx.$queryRaw<Reservation[]>`SELECT "id","orderId","productId","quantity",("expiresAt" <= CURRENT_TIMESTAMP AT TIME ZONE 'UTC') AS "expired" FROM "StockReservation" WHERE "orderId" IN (${Prisma.join(ids)}) AND "status"='RESERVED' ORDER BY "productId","id" FOR UPDATE`;
+  const items = await tx.orderItem.findMany({where:{orderId:{in:ids}},select:{productId:true,variantId:true,quantity:true}});
+  const products = [...new Set([...items.map(i=>i.productId),...reservations.map(r=>r.productId)])].sort();
+  const inventories = new Map<string,Inventory>();
+  for (const id of products) {
+    const rows = await tx.$queryRaw<Inventory[]>`SELECT * FROM "Inventory" WHERE "productId"=${id} FOR UPDATE`;
+    if (!rows[0]) throw Error('PAYMENT_INVENTORY_MISSING');
+    inventories.set(id,rows[0]);
+  }
+  if (action==='SOLD') {
+    for (const productId of products) {
+      const quantity=items.filter(i=>i.productId===productId).reduce((s,i)=>s+i.quantity,0);
+      const reserved=reservations.filter(r=>r.productId===productId).reduce((s,r)=>s+r.quantity,0);
+      const inv=inventories.get(productId)!;
+      if (quantity<=0 || quantity!==reserved || inv.currentStock<quantity || inv.reservedStock<reserved || reservations.some(r=>r.productId===productId && r.expired)) return false;
+    }
+    const variants=[...new Set(items.flatMap(i=>i.variantId?[i.variantId]:[]))].sort();
+    for (const id of variants) {
+      const rows=await tx.$queryRaw<{stockQuantity:number;lowStockThreshold:number;productId:string}[]>`SELECT "stockQuantity","lowStockThreshold","productId" FROM "ProductVariant" WHERE "id"=${id} FOR UPDATE`;
+      const quantity=items.filter(i=>i.variantId===id).reduce((s,i)=>s+i.quantity,0);
+      if (!rows[0] || rows[0].stockQuantity<quantity || items.some(i=>i.variantId===id&&i.productId!==rows[0].productId)) return false;
+    }
+    for (const id of variants) {
+      const quantity=items.filter(i=>i.variantId===id).reduce((s,i)=>s+i.quantity,0);
+      await tx.$executeRaw`UPDATE "ProductVariant" SET "stockQuantity"="stockQuantity"-${quantity},"status"=CASE WHEN "stockQuantity"-${quantity}<=0 THEN 'OUT_OF_STOCK' WHEN "stockQuantity"-${quantity} <= "lowStockThreshold" THEN 'LOW_STOCK' ELSE 'IN_STOCK' END,"updatedAt"=CURRENT_TIMESTAMP WHERE "id"=${id}`;
+    }
+  }
+  for (const productId of products) {
+    const rows=reservations.filter(r=>r.productId===productId);
+    const quantity=rows.reduce((s,r)=>s+r.quantity,0); if (!quantity) continue;
+    const inv=inventories.get(productId)!;
+    if (inv.reservedStock<quantity) throw Error('PAYMENT_RESERVATION_INCONSISTENT');
+    const current=inv.currentStock-(action==='SOLD'?quantity:0),reserved=inv.reservedStock-quantity,available=Math.max(0,current-reserved);
+    const status=inv.isPreOrder?'PRE_ORDER':available<=0?(inv.allowBackorder?'BACKORDER':'OUT_OF_STOCK'):available<=inv.criticalStockThreshold?'CRITICAL_STOCK':available<=inv.lowStockThreshold?'LOW_STOCK':'IN_STOCK';
+    await tx.$executeRaw`UPDATE "Inventory" SET "currentStock"=${current},"reservedStock"=${reserved},"availableStock"=${available},"stockStatus"=${status},"lastStockUpdatedAt"=CURRENT_TIMESTAMP,"updatedAt"=CURRENT_TIMESTAMP WHERE "id"=${inv.id}`;
+    await tx.product.update({where:{id:productId},data:{inventory:current}});
+    for (const row of rows) await tx.$executeRaw`UPDATE "StockReservation" SET "status"=${action==='SOLD'?'CONVERTED':action},"updatedAt"=CURRENT_TIMESTAMP WHERE "id"=${row.id}`;
+    let previous=action==='SOLD'?inv.currentStock:inv.reservedStock;
+    for(const row of rows) {
+      const next=previous-row.quantity;
+      await tx.$executeRaw`INSERT INTO "StockMovement" ("id","productId","vendorId","type","quantity","oldStock","newStock","reason","orderId","createdAt") VALUES (${randomUUID()},${productId},${inv.vendorId},${action==='SOLD'?'ORDER_PLACED':'RESERVATION_RELEASED'},${row.quantity},${previous},${next},${'Payment '+action.toLowerCase()},${row.orderId},CURRENT_TIMESTAMP)`;
+      previous=next;
+    }
+  }
+  return true;
+}
