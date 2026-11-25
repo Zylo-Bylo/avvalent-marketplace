@@ -1,12 +1,13 @@
 'use client';
 import {useState} from 'react';
+import type {BookedCancellation} from '@/lib/exchange-cancellation';
 import type {PriceDifference} from '@/lib/exchange-workflow';
 const eventTime=(value:string)=>new Intl.DateTimeFormat('en-IN',{timeZone:'Asia/Kolkata',dateStyle:'medium',timeStyle:'medium'}).format(new Date(value));
 
 export type ExchangeView={id:string;orderId:string;status:string;version:number;fault:string;reason:string;quantities:number[];
  charges:{reversePickup:number;replacementDelivery:number;payer:string;total:number;originalFreeDelivery:boolean};
  payment?:{reference:string;amount:number};vendorAcknowledgement?:unknown;approval?:{note:string};pickup?:{carrier:string;tracking:string;reference:string};replacement?:{carrier:string;tracking:string;reference:string};pickupProof?:string;deliveryProof?:string;completedAt?:string;rejection?:string;
- priceDifference?:PriceDifference;cancellation?:{note:string};
+ bookedCancellation?:BookedCancellation;progressBlocked?:boolean;localCancellationEnabled?:boolean;priceDifference?:PriceDifference;cancellation?:{note:string};
  requiresQualityCheck?:boolean;qualityCheck?:{disposition:'RESTOCK'|'QUARANTINE';note:string;at:string};
  replacementLines?:{sourceLabel:string;label:string;sku:string|null;quantity:number;unitPrice:number}[];
  events?:{version:number;action:string;createdAt:string}[]};
@@ -15,7 +16,7 @@ export default function ExchangeCard({exchange:e,role,send,busy}:{exchange:Excha
  const [disposition,setDisposition]=useState('');
  const operator=role==='ADMIN'||role==='VENDOR';
  async function act(action:string){await send({id:e.id,version:e.version,action,note,carrier,tracking,reference,disposition,amount:action==='SIMULATE_PRICE_DIFFERENCE'?e.priceDifference?.amount:e.charges.total});}
- const button=(label:string,action:string)=><button type="button" disabled={busy} onClick={()=>void act(action)} className="rounded bg-indigo-700 px-3 py-2 text-white disabled:opacity-50">{label}</button>;
+ const button=(label:string,action:string)=><button type="button" disabled={busy||e.progressBlocked} onClick={()=>void act(action)} className="rounded bg-indigo-700 px-3 py-2 text-white disabled:opacity-50">{label}</button>;
  return <article className="space-y-4 rounded-xl border bg-white p-5" aria-label={`Exchange for ${e.orderId}`}>
   <h2 className="text-xl font-bold">Order {e.orderId}</h2><p>Exchange {e.id}</p>
   <p><strong>Status: {e.status}</strong> · {e.fault==='CUSTOMER_CHOICE'?'Customer-choice':'Vendor-fault'}</p>
@@ -27,6 +28,11 @@ export default function ExchangeCard({exchange:e,role,send,busy}:{exchange:Excha
    <dt>{e.charges.payer==='CUSTOMER'?'Customer pays':'Vendor pays'}</dt><dd>₹{e.charges.total.toFixed(2)}</dd>
   </dl>
   <p>Original delivery: {e.charges.originalFreeDelivery?'Free':'Paid'}. Exchange courier charges are separate.</p>
+  {e.bookedCancellation&&<section aria-label="Booked cancellation reconciliation" className="rounded border border-amber-600 p-3"><h3>LOCAL MOCK cancellation: {e.bookedCancellation.state}</h3><p>{e.bookedCancellation.reconciliation.status}: {e.bookedCancellation.reconciliation.reason}</p>
+   <table><caption>Separate cumulative payment observations; no money posted</caption><thead><tr><th>Stream</th><th>Recorded collected / refunded</th><th>Observed collected / refunded</th><th>Latest mock response / Match</th></tr></thead><tbody>{e.bookedCancellation.reconciliation.amounts.map(a=><tr key={a.kind}><td>{a.kind}</td><td>{a.recordedCollected??'Unknown'} / {a.recordedRefunded??'Unknown'}</td><td>{a.observedCollected??'Unobserved'} / {a.observedRefunded??'Unobserved'}</td><td>{a.latestResponse} / {a.match}</td></tr>)}</tbody></table>
+   {e.progressBlocked&&<p>Shipping progression paused. No automatic stock, refund, charge or tax adjustment.</p>}
+  </section>}
+  {e.localCancellationEnabled&&(role==='CUSTOMER'||role==='ADMIN')&&e.status==='PICKUP_BOOKED'&&!e.bookedCancellation&&<div><label>Booked cancellation reason<textarea value={note} onChange={v=>setNote(v.target.value)} className="block w-full border p-2"/></label>{button('Request local mock booking cancellation','REQUEST_BOOKED_CANCELLATION')}</div>}
   {e.priceDifference&&<div className="rounded border p-3"><p>LOCAL SYNTHETIC ONLY — {e.priceDifference.direction==='COLLECT'?'Collect':'Refund'} price difference ₹{e.priceDifference.amount.toFixed(2)}: {e.priceDifference.status}</p><p>No real payment, refund or tax posting. Original order and settlement unchanged.</p>
    {role==='ADMIN'&&e.priceDifference.status==='PENDING'&&((e.priceDifference.direction==='COLLECT'&&e.status==='APPROVED')||(e.priceDifference.direction==='REFUND'&&e.status==='REPLACEMENT_DELIVERED'))&&<div><label>Synthetic difference reference<input value={reference} onChange={v=>setReference(v.target.value)} className="block border p-2"/></label>{button('Simulate '+(e.priceDifference.direction==='COLLECT'?'collection':'refund'),'SIMULATE_PRICE_DIFFERENCE')}</div>}
   </div>}

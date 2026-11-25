@@ -1,3 +1,4 @@
+import {cancellationBlocksProgress} from './exchange-cancellation';
 import {createHash,randomUUID} from 'node:crypto';
 import type {Prisma} from '@prisma/client';
 import {prisma} from './prisma';
@@ -28,7 +29,7 @@ export function publicExchange(row:ExchangeRecord) {
   return {id:row.id,orderId:row.orderId,status:row.status,version:row.version,fault:d.requestedFault,reason:d.reason,quantities:d.quantities,
     charges:d.charges,approval:d.approval,payment:d.payment,vendorAcknowledgement:d.vendorAcknowledgement,pickup:d.pickup,replacement:d.replacement,
     pickupProof:d.pickupProof,deliveryProof:d.deliveryProof,completedAt:d.completedAt,rejection:d.rejection,
-    priceDifference:d.priceDifference,cancellation:d.cancellation,realFinancialExecution:false,requiresQualityCheck:d.requiresQualityCheck,qualityCheck:d.qualityCheck,
+    bookedCancellation:d.bookedCancellation,progressBlocked:cancellationBlocksProgress(d.bookedCancellation),localCancellationEnabled:syntheticDifferenceEnabled(),priceDifference:d.priceDifference,cancellation:d.cancellation,realFinancialExecution:false,requiresQualityCheck:d.requiresQualityCheck,qualityCheck:d.qualityCheck,
     replacementLines:d.replacementLines?.map(({vendorBase,...visible})=>visible),
     financialPosting:'PENDING_FINANCE_SEPARATE_FROM_ORIGINAL_SETTLEMENT',returnedGoodsDisposition:d.qualityCheck?.disposition==='RESTOCK'?'QC_PASSED_RESTOCKED':'QUARANTINED_NOT_RESTOCKED'};
 }
@@ -146,7 +147,7 @@ export async function advanceExchange(actor:ExchangeActor,id:string,input:Record
     if(next.action==='RECORD_RETURN_QC'&&next.document.qualityCheck?.disposition==='RESTOCK')await restockQcReturn(tx,row,actor.id);
     if(next.action==='DISPATCH_REPLACEMENT')await replacementStock(tx,row,actor.id);
     await tx.$executeRaw`UPDATE "ExchangeRequest" SET "status"=${next.status},"version"="version"+1,"document"=${JSON.stringify(next.document)}::jsonb,"updatedAt"=CURRENT_TIMESTAMP WHERE "id"=${id} AND "version"=${row.version}`;
-    await tx.$executeRaw`INSERT INTO "ExchangeEvent" ("id","exchangeId","version","requestKey","actorId","action","evidence") VALUES (${randomUUID()},${id},${row.version+1},${requestKey},${actor.id},${next.action},${JSON.stringify({priceDifference:next.document.priceDifference,cancellation:next.document.cancellation,status:next.status,pickup:next.document.pickup,replacement:next.document.replacement,pickupProof:next.document.pickupProof,deliveryProof:next.document.deliveryProof,payment:next.document.payment,approval:next.document.approval,qualityCheck:next.document.qualityCheck,replacementLines:next.document.replacementLines})}::jsonb)`;
+    await tx.$executeRaw`INSERT INTO "ExchangeEvent" ("id","exchangeId","version","requestKey","actorId","action","evidence") VALUES (${randomUUID()},${id},${row.version+1},${requestKey},${actor.id},${next.action},${JSON.stringify({bookedCancellation:next.document.bookedCancellation,priceDifference:next.document.priceDifference,cancellation:next.document.cancellation,status:next.status,pickup:next.document.pickup,replacement:next.document.replacement,pickupProof:next.document.pickupProof,deliveryProof:next.document.deliveryProof,payment:next.document.payment,approval:next.document.approval,qualityCheck:next.document.qualityCheck,replacementLines:next.document.replacementLines})}::jsonb)`;
     return publicExchange({...row,status:next.status,version:row.version+1,document:next.document});
   });
 }

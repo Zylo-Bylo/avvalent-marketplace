@@ -1,3 +1,4 @@
+import {bookedCancellationActions,cancellationBlocksProgress,reconcileBookedCancellation,transitionBookedCancellation,type BookedCancellation} from './exchange-cancellation';
 import {quoteAfterSale, readCommercialSnapshot, type CommercialSnapshot} from './commercial-policy';
 
 export class ExchangeError extends Error {
@@ -22,7 +23,7 @@ export type ExchangeDocument={
   payment?:{reference:string;amount:number;recordedBy:string;at:string};
   vendorAcknowledgement?:{actorId:string;at:string};pickup?:CourierLeg;replacement?:CourierLeg;
   pickupProof?:string;deliveryProof?:string;completedAt?:string;rejection?:string;
-  priceDifference?:PriceDifference;cancellation?:{actorId:string;note:string;at:string};
+  bookedCancellation?:BookedCancellation;priceDifference?:PriceDifference;cancellation?:{actorId:string;note:string;at:string};
   requiresQualityCheck?:boolean;replacementLines?:ReplacementLine[];qualityCheck?:ReturnQualityCheck;
 };
 export type ExchangeRecord={id:string;orderId:string;userId:string;vendorId:string;status:ExchangeStatus;version:number;document:ExchangeDocument};
@@ -47,7 +48,9 @@ export function transitionExchange(row:ExchangeRecord,actor:ExchangeActor,input:
   if(input.version!==row.version)fail('Exchange changed. Reload before trying again.');
   const action=exchangeText(input.action,'action');
   const doc=structuredClone(row.document);
-  if(doc.priceDifference&&!syntheticDifferenceEnabled)fail('Synthetic-only exchange unavailable; real payment/refund/tax posting disabled',403);
+  if((doc.priceDifference||doc.bookedCancellation||bookedCancellationActions.has(action))&&!syntheticDifferenceEnabled)fail('Synthetic-only exchange unavailable; real payment/refund/tax posting disabled',403);
+  if(bookedCancellationActions.has(action))return transitionBookedCancellation(row,actor,input,at);
+  if(cancellationBlocksProgress(doc.bookedCancellation))fail('Cancellation pending or disputed; courier/goods reconciliation required');
   let status=row.status;
   const admin=()=>{if(actor.role!=='ADMIN')fail('Admin approval required',403);};
   const operator=()=>{if(actor.role!=='ADMIN'&&!(actor.role==='VENDOR'&&actor.vendorId===row.vendorId))fail('Assigned Vendor or Admin required',403);};
@@ -94,5 +97,6 @@ export function transitionExchange(row:ExchangeRecord,actor:ExchangeActor,input:
       state('REPLACEMENT_DELIVERED');if(doc.priceDifference&&doc.priceDifference.status!=='SIMULATED')fail('Synthetic price difference must be resolved before completion');doc.completedAt=at;status='COMPLETED';break;
     default:fail('Unsupported exchange action',400);
   }
+  if(doc.bookedCancellation)doc.bookedCancellation.reconciliation=reconcileBookedCancellation(doc,doc.bookedCancellation);
   return {status,document:doc,action};
 }
