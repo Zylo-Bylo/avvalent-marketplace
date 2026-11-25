@@ -1,10 +1,12 @@
 'use client';
 import {useState} from 'react';
+import type {PriceDifference} from '@/lib/exchange-workflow';
 const eventTime=(value:string)=>new Intl.DateTimeFormat('en-IN',{timeZone:'Asia/Kolkata',dateStyle:'medium',timeStyle:'medium'}).format(new Date(value));
 
 export type ExchangeView={id:string;orderId:string;status:string;version:number;fault:string;reason:string;quantities:number[];
  charges:{reversePickup:number;replacementDelivery:number;payer:string;total:number;originalFreeDelivery:boolean};
  payment?:{reference:string;amount:number};vendorAcknowledgement?:unknown;approval?:{note:string};pickup?:{carrier:string;tracking:string;reference:string};replacement?:{carrier:string;tracking:string;reference:string};pickupProof?:string;deliveryProof?:string;completedAt?:string;rejection?:string;
+ priceDifference?:PriceDifference;cancellation?:{note:string};
  requiresQualityCheck?:boolean;qualityCheck?:{disposition:'RESTOCK'|'QUARANTINE';note:string;at:string};
  replacementLines?:{sourceLabel:string;label:string;sku:string|null;quantity:number;unitPrice:number}[];
  events?:{version:number;action:string;createdAt:string}[]};
@@ -12,7 +14,7 @@ export default function ExchangeCard({exchange:e,role,send,busy}:{exchange:Excha
  const [note,setNote]=useState('');const [carrier,setCarrier]=useState('');const [tracking,setTracking]=useState('');const [reference,setReference]=useState('');
  const [disposition,setDisposition]=useState('');
  const operator=role==='ADMIN'||role==='VENDOR';
- async function act(action:string){await send({id:e.id,version:e.version,action,note,carrier,tracking,reference,disposition,amount:e.charges.total});}
+ async function act(action:string){await send({id:e.id,version:e.version,action,note,carrier,tracking,reference,disposition,amount:action==='SIMULATE_PRICE_DIFFERENCE'?e.priceDifference?.amount:e.charges.total});}
  const button=(label:string,action:string)=><button type="button" disabled={busy} onClick={()=>void act(action)} className="rounded bg-indigo-700 px-3 py-2 text-white disabled:opacity-50">{label}</button>;
  return <article className="space-y-4 rounded-xl border bg-white p-5" aria-label={`Exchange for ${e.orderId}`}>
   <h2 className="text-xl font-bold">Order {e.orderId}</h2><p>Exchange {e.id}</p>
@@ -25,6 +27,11 @@ export default function ExchangeCard({exchange:e,role,send,busy}:{exchange:Excha
    <dt>{e.charges.payer==='CUSTOMER'?'Customer pays':'Vendor pays'}</dt><dd>₹{e.charges.total.toFixed(2)}</dd>
   </dl>
   <p>Original delivery: {e.charges.originalFreeDelivery?'Free':'Paid'}. Exchange courier charges are separate.</p>
+  {e.priceDifference&&<div className="rounded border p-3"><p>LOCAL SYNTHETIC ONLY — {e.priceDifference.direction==='COLLECT'?'Collect':'Refund'} price difference ₹{e.priceDifference.amount.toFixed(2)}: {e.priceDifference.status}</p><p>No real payment, refund or tax posting. Original order and settlement unchanged.</p>
+   {role==='ADMIN'&&e.priceDifference.status==='PENDING'&&((e.priceDifference.direction==='COLLECT'&&e.status==='APPROVED')||(e.priceDifference.direction==='REFUND'&&e.status==='REPLACEMENT_DELIVERED'))&&<div><label>Synthetic difference reference<input value={reference} onChange={v=>setReference(v.target.value)} className="block border p-2"/></label>{button('Simulate '+(e.priceDifference.direction==='COLLECT'?'collection':'refund'),'SIMULATE_PRICE_DIFFERENCE')}</div>}
+  </div>}
+  {(role==='CUSTOMER'||role==='ADMIN')&&['REQUESTED','APPROVED'].includes(e.status)&&!e.payment&&<div><label>Cancellation reason<textarea value={note} onChange={v=>setNote(v.target.value)} className="block w-full border p-2"/></label>{button('Cancel exchange','CANCEL')}</div>}
+  {e.cancellation&&<p>Cancelled: {e.cancellation.note}. No replacement stock dispatched.</p>}
   {e.approval&&<p>Approval: {e.approval.note}</p>}
   {e.payment&&<p>Verified courier payment receipt: {e.payment.reference} — ₹{e.payment.amount.toFixed(2)}</p>}
   {Boolean(e.vendorAcknowledgement)&&<p>Vendor courier responsibility acknowledged.</p>}

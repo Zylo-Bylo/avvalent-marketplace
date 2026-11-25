@@ -2,9 +2,11 @@ import {createHash,randomUUID} from 'node:crypto';
 import type {Prisma} from '@prisma/client';
 import {prisma} from './prisma';
 import {readCommercialSnapshot} from './commercial-policy';
-import {ExchangeError,canReadExchange,createExchangeDocument,exchangeText,transitionExchange,type ExchangeActor,type ExchangeRecord} from './exchange-workflow';
+import {ExchangeError,priceDifference,canReadExchange,createExchangeDocument,exchangeText,transitionExchange,type ExchangeActor,type ExchangeRecord} from './exchange-workflow';
 import {admitReplacementLines} from './exchange-variants';
 
+import {localDifferenceMode} from './exchange-local-mode';
+export function syntheticDifferenceEnabled(){return localDifferenceMode(process.env);}
 export async function exchangeActor(userId:string):Promise<ExchangeActor> {
   const user=await prisma.user.findUnique({where:{id:userId},select:{id:true,role:true,vendorProfile:{select:{id:true,status:true}}}});
   if(!user||!['CUSTOMER','ADMIN','VENDOR'].includes(user.role))throw new ExchangeError('Unauthorized',401);
@@ -26,7 +28,7 @@ export function publicExchange(row:ExchangeRecord) {
   return {id:row.id,orderId:row.orderId,status:row.status,version:row.version,fault:d.requestedFault,reason:d.reason,quantities:d.quantities,
     charges:d.charges,approval:d.approval,payment:d.payment,vendorAcknowledgement:d.vendorAcknowledgement,pickup:d.pickup,replacement:d.replacement,
     pickupProof:d.pickupProof,deliveryProof:d.deliveryProof,completedAt:d.completedAt,rejection:d.rejection,
-    requiresQualityCheck:d.requiresQualityCheck,qualityCheck:d.qualityCheck,
+    priceDifference:d.priceDifference,cancellation:d.cancellation,realFinancialExecution:false,requiresQualityCheck:d.requiresQualityCheck,qualityCheck:d.qualityCheck,
     replacementLines:d.replacementLines?.map(({vendorBase,...visible})=>visible),
     financialPosting:'PENDING_FINANCE_SEPARATE_FROM_ORIGINAL_SETTLEMENT',returnedGoodsDisposition:d.qualityCheck?.disposition==='RESTOCK'?'QC_PASSED_RESTOCKED':'QUARANTINED_NOT_RESTOCKED'};
 }
@@ -37,7 +39,7 @@ async function replacementAdmission(tx:Prisma.TransactionClient,document:Exchang
     tx.productVariant.findMany({where:{productId:{in:productIds}},select:{id:true,productId:true,price:true,vendorPrice:true,sku:true,sizeLabel:true,color:true,stockQuantity:true,status:true}}),
     tx.inventory.findMany({where:{productId:{in:productIds},vendorId:document.sourceSnapshot.vendorId},select:{productId:true,availableStock:true}}),
   ]);
-  const lines=admitReplacementLines(document.sourceSnapshot,document.quantities,requested,products,variants);
+  const lines=admitReplacementLines(document.sourceSnapshot,document.quantities,requested,products,variants,syntheticDifferenceEnabled());
   for(const productId of productIds){const q=lines.filter(l=>l.productId===productId).reduce((s,l)=>s+l.quantity,0);if(q&&(!inventories.some(i=>i.productId===productId&&i.availableStock>=q)))throw new ExchangeError('Replacement inventory unavailable');}
   return lines;
 }
@@ -75,6 +77,7 @@ export async function requestExchange(actor:ExchangeActor,input:Record<string,un
     }
     const document=createExchangeDocument({snapshot,fingerprint:exchangeSourceFingerprint(order),fault:input.fault,quantities:input.quantities,reason:input.reason,chargesAccepted:input.chargesAccepted});
     document.replacementLines=await replacementAdmission(tx,document,input.replacementVariantIds);
+    document.priceDifference=priceDifference(document.sourceSnapshot,document.replacementLines);
     const id=randomUUID();
     await tx.$executeRaw`INSERT INTO "ExchangeRequest" ("id","orderId","userId","vendorId","status","version","document") VALUES (${id},${orderId},${actor.id},${order.vendorId},'REQUESTED',1,${JSON.stringify(document)}::jsonb)`;
     await tx.$executeRaw`INSERT INTO "ExchangeEvent" ("id","exchangeId","version","requestKey","actorId","action","evidence") VALUES (${randomUUID()},${id},1,${requestKey},${actor.id},'REQUEST',${JSON.stringify({charges:document.charges,quantities:document.quantities,reason:document.reason})}::jsonb)`;
@@ -134,16 +137,16 @@ export async function advanceExchange(actor:ExchangeActor,id:string,input:Record
     await tx.$queryRaw`SELECT "id" FROM "Order" WHERE "id"=${row.orderId} FOR SHARE`;
     const order=await tx.order.findUnique({where:{id:row.orderId},include:{items:true}});
     if(!order||exchangeSourceFingerprint(order)!==row.document.sourceFingerprint)throw new ExchangeError('Original order snapshot changed. Review required.');
-    const next=transitionExchange(row,actor,input);
+    const next=transitionExchange(row,actor,input,undefined,syntheticDifferenceEnabled());
     if((next.action==='APPROVE'||next.action==='DISPATCH_REPLACEMENT')&&row.document.replacementLines){
       const ids=row.document.sourceSnapshot.lines.map((l,i)=>row.document.replacementLines!.find(r=>r.lineIndex===i)?.variantId??l.variantId);
       const current=await replacementAdmission(tx,row.document,ids);
-      if(current.some((l,i)=>l.variantId!==row.document.replacementLines![i]?.variantId||l.sku!==row.document.replacementLines![i]?.sku))throw new ExchangeError('Replacement selection changed. Review required.');
+      if(current.some((l,i)=>l.variantId!==row.document.replacementLines![i]?.variantId||l.sku!==row.document.replacementLines![i]?.sku||l.unitPrice!==row.document.replacementLines![i]?.unitPrice||l.vendorBase!==row.document.replacementLines![i]?.vendorBase))throw new ExchangeError('Replacement selection changed. Review required.');
     }
     if(next.action==='RECORD_RETURN_QC'&&next.document.qualityCheck?.disposition==='RESTOCK')await restockQcReturn(tx,row,actor.id);
     if(next.action==='DISPATCH_REPLACEMENT')await replacementStock(tx,row,actor.id);
     await tx.$executeRaw`UPDATE "ExchangeRequest" SET "status"=${next.status},"version"="version"+1,"document"=${JSON.stringify(next.document)}::jsonb,"updatedAt"=CURRENT_TIMESTAMP WHERE "id"=${id} AND "version"=${row.version}`;
-    await tx.$executeRaw`INSERT INTO "ExchangeEvent" ("id","exchangeId","version","requestKey","actorId","action","evidence") VALUES (${randomUUID()},${id},${row.version+1},${requestKey},${actor.id},${next.action},${JSON.stringify({status:next.status,pickup:next.document.pickup,replacement:next.document.replacement,pickupProof:next.document.pickupProof,deliveryProof:next.document.deliveryProof,payment:next.document.payment,approval:next.document.approval,qualityCheck:next.document.qualityCheck,replacementLines:next.document.replacementLines})}::jsonb)`;
+    await tx.$executeRaw`INSERT INTO "ExchangeEvent" ("id","exchangeId","version","requestKey","actorId","action","evidence") VALUES (${randomUUID()},${id},${row.version+1},${requestKey},${actor.id},${next.action},${JSON.stringify({priceDifference:next.document.priceDifference,cancellation:next.document.cancellation,status:next.status,pickup:next.document.pickup,replacement:next.document.replacement,pickupProof:next.document.pickupProof,deliveryProof:next.document.deliveryProof,payment:next.document.payment,approval:next.document.approval,qualityCheck:next.document.qualityCheck,replacementLines:next.document.replacementLines})}::jsonb)`;
     return publicExchange({...row,status:next.status,version:row.version+1,document:next.document});
   });
 }

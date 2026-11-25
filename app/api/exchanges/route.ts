@@ -1,7 +1,7 @@
 import {NextResponse} from 'next/server';
 import {getAuthSession} from '@/lib/session-cookies';
 import {prisma} from '@/lib/prisma';
-import {exchangeActor,listExchanges,requestExchange,advanceExchange} from '@/lib/exchanges';
+import {syntheticDifferenceEnabled,exchangeActor,listExchanges,requestExchange,advanceExchange} from '@/lib/exchanges';
 import {ExchangeError} from '@/lib/exchange-workflow';
 import {CommercialPolicyError,readCommercialSnapshot} from '@/lib/commercial-policy';
 import {sameOriginExchangeRequest} from '@/lib/exchange-http';
@@ -28,7 +28,7 @@ export async function GET(){
           replacements:variants.length?variants.map(v=>({id:v.id,label:[v.sizeLabel,v.color,v.sku].filter(Boolean).join(' / '),unitPrice:v.price??product!.price,available:['IN_STOCK','LOW_STOCK'].includes(v.status)?Math.min(available,v.stockQuantity):0})):[{id:null,label:'Single pack',unitPrice:product?.price??null,available}]};
       }),reversePickup:s.lines[0].policy.reversePickup,replacementDelivery:s.lines[0].policy.replacementDelivery,originalFreeDelivery:s.freeDelivery}];}catch{return [];}
     });
-    return NextResponse.json({actor:{role:actor.role,id:actor.id},exchanges,orders:eligible},{headers:{'Cache-Control':'private, no-store'}});
+    return NextResponse.json({syntheticDifferenceEnabled:syntheticDifferenceEnabled(),actor:{role:actor.role,id:actor.id},exchanges,orders:eligible},{headers:{'Cache-Control':'private, no-store'}});
   }catch(e){return failure(e);}
 }
 export async function POST(request:Request){
