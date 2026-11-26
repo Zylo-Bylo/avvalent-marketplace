@@ -145,17 +145,19 @@ export async function PATCH(
     });
   }
 
+  let stockRestoration: Awaited<ReturnType<typeof restoreStockForOrder>> | undefined;
   if (
     body.status === 'CANCELLED' ||
     (body.status === 'RETURNED' && body.resellable !== false)
   ) {
-    await restoreStockForOrder(updatedOrder.id, {
+    stockRestoration = await restoreStockForOrder(updatedOrder.id, {
       resellable: body.status === 'CANCELLED' || body.resellable !== false,
       reason: body.status === 'CANCELLED' ? 'Order cancelled before shipping.' : 'Returned item marked resellable.',
     });
   }
 
   return NextResponse.json({
+      stockRestoration,
     order: {
       ...updatedOrder,
       trust: await getOrderTrustSnapshot(updatedOrder.id),

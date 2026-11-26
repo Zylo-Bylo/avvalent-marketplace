@@ -1,4 +1,6 @@
 import { changePaymentStock, inventoryRowLock, lockPaymentOrders, reservationExpired } from './payment-stock';
+import {aggregateStockUnits,recordStockSale} from './stock-sale-evidence';
+import {restoreProvenStock,type StockRestorationResult} from './stock-restoration';
 import { randomUUID } from 'crypto';
 import { Prisma } from '@prisma/client';
 import { isPostgres, prisma } from '@/lib/prisma';
@@ -270,17 +272,19 @@ async function createMovement(input: {
   orderId?: string | null;
   adjustedByUserId?: string | null;
 }, tx: Prisma.TransactionClient) {
+  const movementId=randomUUID();
   await tx.$executeRaw`
     INSERT INTO "StockMovement" (
       "id", "productId", "vendorId", "type", "quantity", "oldStock", "newStock",
       "reason", "orderId", "adjustedByUserId", "createdAt"
     ) VALUES (
-      ${randomUUID()}, ${input.productId}, ${input.vendorId}, ${input.type},
+      ${movementId}, ${input.productId}, ${input.vendorId}, ${input.type},
       ${toInt(input.quantity)}, ${toInt(input.oldStock)}, ${toInt(input.newStock)},
       ${input.reason || null}, ${input.orderId || null}, ${input.adjustedByUserId || null},
       CURRENT_TIMESTAMP
     )
   `;
+  return movementId;
 }
 
 async function writeInventoryStatus(inventory: InventoryRow, tx: Prisma.TransactionClient) {
@@ -461,68 +465,40 @@ export async function convertReservedStockToSold(_orderIds:string[]) {
 }
 
 export async function reduceStockForOrder(orderId: string) {
-  await changeOrderStock(orderId, 'sale');
+  await commitOrderSale(orderId);
 }
 
 export async function restoreStockForOrder(orderId: string, input?: { resellable?: boolean; reason?: string }) {
-  if (input?.resellable !== false) await changeOrderStock(orderId, 'restore', input?.reason);
+  if(input?.resellable===false)return {outcome:'NOT_RESELLABLE',restoredQuantity:0} as StockRestorationResult;
+  return restoreProvenStock(orderId,input?.reason);
 }
 
-async function changeOrderStock(orderId: string, action: 'sale' | 'restore', reason?: string) {
-  const order = await prisma.order.findUnique({
-    where: { id: orderId },
-    include: { items: { include: { product: true } } },
-  });
-  const selling = action === 'sale';
-  if (!order) {
-    if (selling) throw new Error('Order not found.');
-    return;
-  }
-  if (selling) await releaseExpiredReservations();
-  const productIds = [...new Set(order.items.map(item => item.productId))].sort();
-  for (const id of productIds) await ensureProductInventory(id);
-  if (order.items.some(item => item.variantId)) await ensureVariantSchema();
-
-  const updated = await prisma.$transaction(async tx => {
-    await lockPaymentOrders(tx, [orderId]);
-    const current = await tx.order.findUniqueOrThrow({ where: { id: orderId } });
-    const movements = await tx.$queryRaw<{ type: string }[]>`
-      SELECT "type" FROM "StockMovement" WHERE "orderId" = ${orderId}
-        AND "type" IN ('ORDER_PLACED', 'ORDER_RETURNED', 'ORDER_CANCELLED')
-    `;
-    if (selling && movements.some(row => row.type === 'ORDER_PLACED')) return [];
-    if (selling && current.status === 'CANCELLED') throw new Error('Order is cancelled.');
-    if (!selling && movements.some(row => row.type !== 'ORDER_PLACED')) return [];
-    if (!selling && !movements.length && ['STRIPE', 'RAZORPAY', 'UPI'].includes(current.paymentMethod)) {
-      await changePaymentStock(tx, [orderId], 'RELEASED');
-      return [];
+async function commitOrderSale(orderId: string) {
+  const order=await prisma.order.findUnique({where:{id:orderId},include:{items:{include:{product:true}}}});
+  if(!order)throw Error('Order not found.');
+  await releaseExpiredReservations();
+  for(const productId of [...new Set(order.items.map(item=>item.productId))].sort())await ensureProductInventory(productId);
+  if(order.items.some(item=>item.variantId))await ensureVariantSchema();
+  const updated=await prisma.$transaction(async tx=>{
+    await lockPaymentOrders(tx,[orderId]);
+    const current=await tx.order.findUniqueOrThrow({where:{id:orderId},include:{items:{include:{product:true}}}});
+    const movements=await tx.$queryRaw<{type:string}[]>`SELECT "type" FROM "StockMovement" WHERE "orderId"=${orderId} AND "type"='ORDER_PLACED'`;
+    if(movements.length)return [];
+    if(['CANCELLED','RETURNED'].includes(current.status))throw Error('Order cannot be sold in this state.');
+    const changed=[];
+    for(const productId of [...new Set(current.items.map(item=>item.productId))].sort()) {
+      const inventory=await lockInventory(tx,productId),items=current.items.filter(item=>item.productId===productId);
+      const units=aggregateStockUnits(items),quantity=units.reduce((sum,item)=>sum+item.quantity,0),oldStock=toInt(inventory.currentStock);
+      if(quantity<1||oldStock<quantity||(!inventory.allowBackorder&&!inventory.isPreOrder&&oldStock-inventory.reservedStock<quantity))throw Error('Insufficient stock for committed sale evidence.');
+      const nextStock=oldStock-quantity,nextInventory=await writeInventoryStatus({...inventory,currentStock:nextStock},tx);
+      const saleMovementId=await createMovement({productId,vendorId:inventory.vendorId,type:'ORDER_PLACED',quantity,oldStock,newStock:nextStock,reason:'Order confirmed.',orderId},tx);
+      await recordStockSale(tx,orderId,units,saleMovementId);
+      changed.push({inventory:nextInventory,name:items[0].product?.name||productId});
     }
-
-    const changed = [];
-    for (const productId of productIds) {
-      const inventory = await lockInventory(tx, productId);
-      const items = order.items.filter(item => item.productId === productId);
-      const quantity = items.reduce((sum, item) => sum + toInt(item.quantity, 1), 0);
-      const oldStock = toInt(inventory.currentStock);
-      if (selling && !inventory.allowBackorder && !inventory.isPreOrder &&
-          oldStock - inventory.reservedStock < quantity) throw new Error('Insufficient stock');
-      const nextStock = selling ? Math.max(0, oldStock - quantity) : oldStock + quantity;
-      const nextInventory = await writeInventoryStatus({ ...inventory, currentStock: nextStock }, tx);
-      await createMovement({
-        productId, vendorId: inventory.vendorId,
-        type: selling ? 'ORDER_PLACED' : current.status === 'RETURNED' ? 'ORDER_RETURNED' : 'ORDER_CANCELLED',
-        quantity, oldStock, newStock: nextStock,
-        reason: selling ? 'Order confirmed.' : reason || 'Stock restored.',
-        orderId,
-      }, tx);
-      changed.push({ inventory: nextInventory, name: items[0].product?.name || productId });
-    }
-    await changeVariantStockForOrder(tx, order.items, action);
+    await changeVariantStockForOrder(tx,current.items,'sale');
     return changed;
   });
-  if (selling) {
-    for (const item of updated) maybeSendStockAlertsInBackground(item.inventory, item.name);
-  }
+  for(const item of updated)maybeSendStockAlertsInBackground(item.inventory,item.name);
 }
 
 export async function releaseReservedStockForOrder(orderId:string,_input?:{reason?:string}) {

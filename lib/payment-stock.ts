@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import { isPostgres } from './prisma';
+import {recordStockSale} from './stock-sale-evidence';
 
 type Tx = Prisma.TransactionClient;
 type Reservation = {id:string;orderId:string;productId:string;quantity:number};
@@ -33,7 +34,7 @@ export function reservationExpired() {
 export async function changePaymentStock(tx:Tx, ids:string[], action:'SOLD'|'RELEASED'|'EXPIRED') {
   if(!ids.length)throw Error('PAYMENT_ORDER_SELECTION_REQUIRED');
   const reservations = await tx.$queryRaw<Reservation[]>`SELECT "id","orderId","productId","quantity" FROM "StockReservation" WHERE "orderId" IN (${Prisma.join(ids)}) AND "status"='RESERVED' ORDER BY "productId","id" ${inventoryRowLock()}`;
-  const items = await tx.orderItem.findMany({where:{orderId:{in:ids}},select:{productId:true,variantId:true,quantity:true}});
+  const items = await tx.orderItem.findMany({where:{orderId:{in:ids}},select:{orderId:true,productId:true,variantId:true,quantity:true}});
   const products = [...new Set([...items.map(i=>i.productId),...reservations.map(r=>r.productId)])].sort();
   const inventories = new Map<string,Inventory>();
   for (const id of products) {
@@ -47,6 +48,11 @@ export async function changePaymentStock(tx:Tx, ids:string[], action:'SOLD'|'REL
       const reserved=reservations.filter(r=>r.productId===productId).reduce((s,r)=>s+r.quantity,0);
       const inv=inventories.get(productId)!;
       if (quantity<=0 || quantity!==reserved || inv.currentStock<quantity || inv.reservedStock<reserved) return false;
+      for(const orderId of ids) {
+        const expected=items.filter(i=>i.orderId===orderId&&i.productId===productId).reduce((sum,i)=>sum+i.quantity,0);
+        const actual=reservations.filter(r=>r.orderId===orderId&&r.productId===productId).reduce((sum,r)=>sum+r.quantity,0);
+        if(expected!==actual)return false;
+      }
     }
     const variants=[...new Set(items.flatMap(i=>i.variantId?[i.variantId]:[]))].sort();
     for (const id of variants) {
@@ -78,9 +84,10 @@ export async function changePaymentStock(tx:Tx, ids:string[], action:'SOLD'|'REL
     await tx.product.update({where:{id:productId},data:{inventory:current}});
     for (const row of rows) await tx.$executeRaw`UPDATE "StockReservation" SET "status"=${action==='SOLD'?'CONVERTED':action},"updatedAt"=CURRENT_TIMESTAMP WHERE "id"=${row.id}`;
     let previous=action==='SOLD'?inv.currentStock:inv.reservedStock;
-    for(const row of rows) {
-      const next=previous-row.quantity;
-      await tx.$executeRaw`INSERT INTO "StockMovement" ("id","productId","vendorId","type","quantity","oldStock","newStock","reason","orderId","createdAt") VALUES (${randomUUID()},${productId},${inv.vendorId},${action==='SOLD'?'ORDER_PLACED':'RESERVATION_RELEASED'},${row.quantity},${previous},${next},${'Payment '+action.toLowerCase()},${row.orderId},CURRENT_TIMESTAMP)`;
+    for(const orderId of [...new Set(rows.map(r=>r.orderId))].sort()) {
+      const quantity=rows.filter(r=>r.orderId===orderId).reduce((sum,r)=>sum+r.quantity,0),next=previous-quantity,movementId=randomUUID();
+      await tx.$executeRaw`INSERT INTO "StockMovement" ("id","productId","vendorId","type","quantity","oldStock","newStock","reason","orderId","createdAt") VALUES (${movementId},${productId},${inv.vendorId},${action==='SOLD'?'ORDER_PLACED':'RESERVATION_RELEASED'},${quantity},${previous},${next},${'Payment '+action.toLowerCase()},${orderId},CURRENT_TIMESTAMP)`;
+      if(action==='SOLD')await recordStockSale(tx,orderId,items.filter(i=>i.orderId===orderId&&i.productId===productId),movementId);
       previous=next;
     }
   }
