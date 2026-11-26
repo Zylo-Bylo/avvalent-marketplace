@@ -16,13 +16,14 @@ const mocks = vi.hoisted(() => {
 });
 
 vi.mock("@/lib/prisma", () => ({
+  isPostgres: false,
   prisma: mocks.prisma,
 }));
 
 vi.mock("@/lib/variants", () => ({
   getVariantsForProducts: vi.fn(),
-  reduceVariantStockForOrder: vi.fn(),
-  restoreVariantStockForOrder: vi.fn(),
+  changeVariantStockForOrder: vi.fn(),
+  ensureVariantSchema: vi.fn(),
 }));
 
 import { validateCartStock } from "@/lib/inventory";

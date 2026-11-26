@@ -14,12 +14,14 @@ const DEFAULT_SQLITE_URL = 'file:./dev.db';
 
 const databaseUrl = process.env.DATABASE_URL ?? DEFAULT_SQLITE_URL;
 
+export const isPostgres = /^postgres(?:ql)?:\/\//.test(databaseUrl);
+
 declare global {
   var prisma: PrismaClient | undefined;
 }
 
 function createPrismaClient(binding?: ReturnType<typeof runtimeBinding>) {
-  if (databaseUrl.startsWith('postgresql://') || databaseUrl.startsWith('postgres://')) {
+  if (isPostgres) {
     return new PrismaClient({
       adapter: new PrismaPg(
         binding?.catalogAcceptanceSchema ? acceptancePostgresOptions(databaseUrl,binding.identity.database.host,process.env.ZYLO_ACCEPTANCE_DB_CA_PEM!) :

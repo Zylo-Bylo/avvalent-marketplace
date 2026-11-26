@@ -1,23 +1,43 @@
 import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
+import { isPostgres } from './prisma';
 
 type Tx = Prisma.TransactionClient;
-type Reservation = {id:string;orderId:string;productId:string;quantity:number;expired:boolean};
+type Reservation = {id:string;orderId:string;productId:string;quantity:number};
 type Inventory = {id:string;productId:string;vendorId:string;currentStock:number;reservedStock:number;lowStockThreshold:number;criticalStockThreshold:number;allowBackorder:boolean;isPreOrder:boolean};
 
-export async function lockPaymentOrders(tx:Tx, ids:string[]) {
-  for (const id of [...ids].sort()) await tx.$queryRaw`SELECT "id" FROM "Order" WHERE "id"=${id} FOR UPDATE`;
+// SQLite serializes writers. Take its writer lock before reading order or stock.
+export async function lockPaymentOrders(tx: Tx, ids: string[]) {
+  if (!isPostgres) {
+    await tx.$executeRaw`UPDATE "Order" SET "id" = "id" WHERE 1 = 0`;
+    return;
+  }
+  for (const id of [...ids].sort()) {
+    await tx.$queryRaw`SELECT "id" FROM "Order" WHERE "id" = ${id} FOR UPDATE`;
+  }
+}
+
+export function inventoryRowLock() {
+  return isPostgres ? Prisma.sql`FOR UPDATE` : Prisma.empty;
+}
+
+export function reservationExpired() {
+  return isPostgres
+    ? Prisma.sql`"expiresAt" <= (clock_timestamp() AT TIME ZONE 'UTC')`
+    : Prisma.sql`CASE WHEN typeof("expiresAt") IN ('integer', 'real')
+        THEN julianday("expiresAt" / 1000.0, 'unixepoch')
+        ELSE julianday("expiresAt") END <= julianday('now')`;
 }
 
 // Caller owns the Order locks. Inventory is always locked in product-ID order.
 export async function changePaymentStock(tx:Tx, ids:string[], action:'SOLD'|'RELEASED'|'EXPIRED') {
   if(!ids.length)throw Error('PAYMENT_ORDER_SELECTION_REQUIRED');
-  const reservations = await tx.$queryRaw<Reservation[]>`SELECT "id","orderId","productId","quantity",("expiresAt" <= CURRENT_TIMESTAMP AT TIME ZONE 'UTC') AS "expired" FROM "StockReservation" WHERE "orderId" IN (${Prisma.join(ids)}) AND "status"='RESERVED' ORDER BY "productId","id" FOR UPDATE`;
+  const reservations = await tx.$queryRaw<Reservation[]>`SELECT "id","orderId","productId","quantity" FROM "StockReservation" WHERE "orderId" IN (${Prisma.join(ids)}) AND "status"='RESERVED' ORDER BY "productId","id" ${inventoryRowLock()}`;
   const items = await tx.orderItem.findMany({where:{orderId:{in:ids}},select:{productId:true,variantId:true,quantity:true}});
   const products = [...new Set([...items.map(i=>i.productId),...reservations.map(r=>r.productId)])].sort();
   const inventories = new Map<string,Inventory>();
   for (const id of products) {
-    const rows = await tx.$queryRaw<Inventory[]>`SELECT * FROM "Inventory" WHERE "productId"=${id} FOR UPDATE`;
+    const rows = await tx.$queryRaw<Inventory[]>`SELECT * FROM "Inventory" WHERE "productId"=${id} ${inventoryRowLock()}`;
     if (!rows[0]) throw Error('PAYMENT_INVENTORY_MISSING');
     inventories.set(id,rows[0]);
   }
@@ -26,14 +46,22 @@ export async function changePaymentStock(tx:Tx, ids:string[], action:'SOLD'|'REL
       const quantity=items.filter(i=>i.productId===productId).reduce((s,i)=>s+i.quantity,0);
       const reserved=reservations.filter(r=>r.productId===productId).reduce((s,r)=>s+r.quantity,0);
       const inv=inventories.get(productId)!;
-      if (quantity<=0 || quantity!==reserved || inv.currentStock<quantity || inv.reservedStock<reserved || reservations.some(r=>r.productId===productId && r.expired)) return false;
+      if (quantity<=0 || quantity!==reserved || inv.currentStock<quantity || inv.reservedStock<reserved) return false;
     }
     const variants=[...new Set(items.flatMap(i=>i.variantId?[i.variantId]:[]))].sort();
     for (const id of variants) {
-      const rows=await tx.$queryRaw<{stockQuantity:number;lowStockThreshold:number;productId:string}[]>`SELECT "stockQuantity","lowStockThreshold","productId" FROM "ProductVariant" WHERE "id"=${id} FOR UPDATE`;
+      const rows=await tx.$queryRaw<{stockQuantity:number;lowStockThreshold:number;productId:string}[]>`SELECT "stockQuantity","lowStockThreshold","productId" FROM "ProductVariant" WHERE "id"=${id} ${inventoryRowLock()}`;
       const quantity=items.filter(i=>i.variantId===id).reduce((s,i)=>s+i.quantity,0);
       if (!rows[0] || rows[0].stockQuantity<quantity || items.some(i=>i.variantId===id&&i.productId!==rows[0].productId)) return false;
     }
+    // Read the live DB clock only after acquiring every stock lock.
+    const expired = await tx.$queryRaw<{ id: string }[]>`
+      SELECT "id" FROM "StockReservation"
+      WHERE "orderId" IN (${Prisma.join(ids)}) AND "status" = 'RESERVED'
+        AND ${reservationExpired()}
+      LIMIT 1
+    `;
+    if (expired.length) return false;
     for (const id of variants) {
       const quantity=items.filter(i=>i.variantId===id).reduce((s,i)=>s+i.quantity,0);
       await tx.$executeRaw`UPDATE "ProductVariant" SET "stockQuantity"="stockQuantity"-${quantity},"status"=CASE WHEN "stockQuantity"-${quantity}<=0 THEN 'OUT_OF_STOCK' WHEN "stockQuantity"-${quantity} <= "lowStockThreshold" THEN 'LOW_STOCK' ELSE 'IN_STOCK' END,"updatedAt"=CURRENT_TIMESTAMP WHERE "id"=${id}`;

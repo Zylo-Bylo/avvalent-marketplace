@@ -92,7 +92,7 @@ export async function observePayment(o:PaymentObservation) {
         await tx.order.updateMany({where:{id:{in:ids},status:'PENDING'},data:{status:'CANCELLED',statusNote:'Payment reconciliation required. No automatic fulfilment/refund.'}});
         await tx.$executeRaw`UPDATE "PaymentAttempt" SET "status"='RECONCILIATION',"updatedAt"=CURRENT_TIMESTAMP WHERE "id"=${a.id}`;
       }
-      await tx.$executeRaw`INSERT INTO "PaymentReconciliation" ("provider","eventId","attemptId","reason") VALUES (${o.provider},${o.eventId},${a.id},'TERMINAL_STATE_OR_RESERVATION_CONFLICT')`;
+      await tx.$executeRaw`INSERT INTO "PaymentReconciliation" ("provider","eventId","attemptId","reason","observedPaymentId","observedState","observedAmount","observedCurrency") VALUES (${o.provider},${o.eventId},${a.id},'TERMINAL_STATE_OR_RESERVATION_CONFLICT',${o.paymentId ?? null},${o.state},${o.amount},${o.currency.toUpperCase()})`;
     }
     await tx.$executeRaw`INSERT INTO "PaymentEvent" ("provider","eventId","attemptId","fingerprint","outcome") VALUES (${o.provider},${o.eventId},${a.id},${fingerprint},${outcome})`;
     return {outcome,replayed:false,orderIds:ids};

@@ -1,11 +1,11 @@
-import {changePaymentStock,lockPaymentOrders} from './payment-stock';
+import { changePaymentStock, inventoryRowLock, lockPaymentOrders, reservationExpired } from './payment-stock';
 import { randomUUID } from 'crypto';
 import { Prisma } from '@prisma/client';
-import { prisma } from '@/lib/prisma';
+import { isPostgres, prisma } from '@/lib/prisma';
 import {
   getVariantsForProducts,
-  reduceVariantStockForOrder,
-  restoreVariantStockForOrder,
+  changeVariantStockForOrder,
+  ensureVariantSchema,
 } from '@/lib/variants';
 
 export const RESERVATION_MINUTES = 10;
@@ -269,8 +269,8 @@ async function createMovement(input: {
   reason?: string;
   orderId?: string | null;
   adjustedByUserId?: string | null;
-}) {
-  await prisma.$executeRaw`
+}, tx: Prisma.TransactionClient) {
+  await tx.$executeRaw`
     INSERT INTO "StockMovement" (
       "id", "productId", "vendorId", "type", "quantity", "oldStock", "newStock",
       "reason", "orderId", "adjustedByUserId", "createdAt"
@@ -283,15 +283,16 @@ async function createMovement(input: {
   `;
 }
 
-async function writeInventoryStatus(inventory: InventoryRow) {
+async function writeInventoryStatus(inventory: InventoryRow, tx: Prisma.TransactionClient) {
   const availableStock = Math.max(0, toInt(inventory.currentStock) - toInt(inventory.reservedStock));
   const stockStatus = getStockStatus({
     ...inventory,
   });
 
-  await prisma.$executeRaw`
+  await tx.$executeRaw`
     UPDATE "Inventory"
     SET
+      "currentStock" = ${toInt(inventory.currentStock)},
       "availableStock" = ${availableStock},
       "stockStatus" = ${stockStatus},
       "lastLowStockAlertAt" = ${
@@ -309,7 +310,7 @@ async function writeInventoryStatus(inventory: InventoryRow) {
     WHERE "id" = ${inventory.id}
   `;
 
-  await prisma.product.update({
+  await tx.product.update({
     where: { id: inventory.productId },
     data: { inventory: toInt(inventory.currentStock) },
   });
@@ -352,21 +353,21 @@ export async function ensureProductInventory(
       ${id}, ${product.id}, ${product.vendorId}, ${product.sku || null},
       ${toInt(product.inventory)}, 0, ${toInt(product.inventory)}, ${status},
       CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
-    )
+    ) ON CONFLICT ("productId") DO NOTHING
   `;
 
   const created = await prisma.$queryRaw<InventoryRow[]>`
-    SELECT * FROM "Inventory" WHERE "id" = ${id} LIMIT 1
+    SELECT * FROM "Inventory" WHERE "productId" = ${product.id} LIMIT 1
   `;
   return created[0];
 }
 
 export async function releaseExpiredReservations() {
   await ensureInventorySchema();
-  const rows=await prisma.$queryRaw<{orderId:string}[]>`SELECT DISTINCT "orderId" FROM "StockReservation" WHERE "status"='RESERVED' AND "expiresAt" <= CURRENT_TIMESTAMP AT TIME ZONE 'UTC' AND "orderId" IS NOT NULL`;
+  const rows=await prisma.$queryRaw<{orderId:string}[]>`SELECT DISTINCT "orderId" FROM "StockReservation" WHERE "status"='RESERVED' AND ${reservationExpired()} AND "orderId" IS NOT NULL`;
   for(const {orderId} of rows)await prisma.$transaction(async tx=>{
     await lockPaymentOrders(tx,[orderId]);
-    const expired=await tx.$queryRaw<{id:string}[]>`SELECT "id" FROM "StockReservation" WHERE "orderId"=${orderId} AND "status"='RESERVED' AND "expiresAt" <= CURRENT_TIMESTAMP AT TIME ZONE 'UTC'`;
+    const expired=await tx.$queryRaw<{id:string}[]>`SELECT "id" FROM "StockReservation" WHERE "orderId"=${orderId} AND "status"='RESERVED' AND ${reservationExpired()}`;
     if(!expired.length)return;
     await changePaymentStock(tx,[orderId],'EXPIRED');
     await tx.order.updateMany({where:{id:orderId,status:'PENDING',paymentMethod:{in:['STRIPE','RAZORPAY']}},data:{status:'CANCELLED',statusNote:'Payment reservation expired. Late payment requires reconciliation.'}});
@@ -443,7 +444,7 @@ export async function reserveStockForOrder(orderId:string) {
     const existing=await tx.$queryRaw<{id:string}[]>`SELECT "id" FROM "StockReservation" WHERE "orderId"=${orderId}`;
     if(existing.length)throw Error('Reservation already exists');
     for(const productId of [...new Set(current.items.map(i=>i.productId))].sort()) {
-      const rows=await tx.$queryRaw<InventoryRow[]>`SELECT * FROM "Inventory" WHERE "productId"=${productId} FOR UPDATE`;
+      const rows=await tx.$queryRaw<InventoryRow[]>`SELECT * FROM "Inventory" WHERE "productId"=${productId} ${inventoryRowLock()}`;
       const inv=rows[0],quantity=current.items.filter(i=>i.productId===productId).reduce((sum,i)=>sum+i.quantity,0);
       if(!inv||quantity<1||(!inv.allowBackorder&&!inv.isPreOrder&&inv.currentStock-inv.reservedStock<quantity))throw Error('Insufficient stock');
       const reserved=inv.reservedStock+quantity;
@@ -460,89 +461,68 @@ export async function convertReservedStockToSold(_orderIds:string[]) {
 }
 
 export async function reduceStockForOrder(orderId: string) {
-  const order = await prisma.order.findUnique({
-    where: { id: orderId },
-    include: { items: { include: { product: true } } },
-  });
-
-  if (!order) {
-    throw new Error('Order not found.');
-  }
-
-  const validation = await validateCartStock(
-    order.items.map((item) => ({
-      id: item.productId,
-      name: item.product?.name || item.productId,
-      quantity: item.quantity,
-    })),
-  );
-  if (!validation.ok) {
-    throw new Error(validation.error);
-  }
-
-  for (const item of order.items) {
-    const inventory = await ensureProductInventory(item.productId);
-    const oldStock = toInt(inventory.currentStock);
-    const quantity = toInt(item.quantity, 1);
-    const nextStock = Math.max(0, oldStock - quantity);
-    await prisma.$executeRaw`
-      UPDATE "Inventory"
-      SET "currentStock" = ${nextStock}, "updatedAt" = CURRENT_TIMESTAMP
-      WHERE "id" = ${inventory.id}
-    `;
-    const updated = await writeInventoryStatus({ ...inventory, currentStock: nextStock });
-    await createMovement({
-      productId: item.productId,
-      vendorId: inventory.vendorId,
-      type: 'ORDER_PLACED',
-      quantity,
-      oldStock,
-      newStock: nextStock,
-      reason: 'Order confirmed.',
-      orderId,
-    });
-    maybeSendStockAlertsInBackground(updated, item.product?.name || item.productId);
-  }
-  await reduceVariantStockForOrder(orderId);
+  await changeOrderStock(orderId, 'sale');
 }
 
 export async function restoreStockForOrder(orderId: string, input?: { resellable?: boolean; reason?: string }) {
-  if (input?.resellable === false) {
-    return;
-  }
+  if (input?.resellable !== false) await changeOrderStock(orderId, 'restore', input?.reason);
+}
 
+async function changeOrderStock(orderId: string, action: 'sale' | 'restore', reason?: string) {
   const order = await prisma.order.findUnique({
     where: { id: orderId },
     include: { items: { include: { product: true } } },
   });
-
+  const selling = action === 'sale';
   if (!order) {
+    if (selling) throw new Error('Order not found.');
     return;
   }
+  if (selling) await releaseExpiredReservations();
+  const productIds = [...new Set(order.items.map(item => item.productId))].sort();
+  for (const id of productIds) await ensureProductInventory(id);
+  if (order.items.some(item => item.variantId)) await ensureVariantSchema();
 
-  for (const item of order.items) {
-    const inventory = await ensureProductInventory(item.productId);
-    const oldStock = toInt(inventory.currentStock);
-    const quantity = toInt(item.quantity, 1);
-    const nextStock = oldStock + quantity;
-    await prisma.$executeRaw`
-      UPDATE "Inventory"
-      SET "currentStock" = ${nextStock}, "updatedAt" = CURRENT_TIMESTAMP
-      WHERE "id" = ${inventory.id}
+  const updated = await prisma.$transaction(async tx => {
+    await lockPaymentOrders(tx, [orderId]);
+    const current = await tx.order.findUniqueOrThrow({ where: { id: orderId } });
+    const movements = await tx.$queryRaw<{ type: string }[]>`
+      SELECT "type" FROM "StockMovement" WHERE "orderId" = ${orderId}
+        AND "type" IN ('ORDER_PLACED', 'ORDER_RETURNED', 'ORDER_CANCELLED')
     `;
-    await writeInventoryStatus({ ...inventory, currentStock: nextStock });
-    await createMovement({
-      productId: item.productId,
-      vendorId: inventory.vendorId,
-      type: order.status === 'RETURNED' ? 'ORDER_RETURNED' : 'ORDER_CANCELLED',
-      quantity,
-      oldStock,
-      newStock: nextStock,
-      reason: input?.reason || 'Stock restored.',
-      orderId,
-    });
+    if (selling && movements.some(row => row.type === 'ORDER_PLACED')) return [];
+    if (selling && current.status === 'CANCELLED') throw new Error('Order is cancelled.');
+    if (!selling && movements.some(row => row.type !== 'ORDER_PLACED')) return [];
+    if (!selling && !movements.length && ['STRIPE', 'RAZORPAY', 'UPI'].includes(current.paymentMethod)) {
+      await changePaymentStock(tx, [orderId], 'RELEASED');
+      return [];
+    }
+
+    const changed = [];
+    for (const productId of productIds) {
+      const inventory = await lockInventory(tx, productId);
+      const items = order.items.filter(item => item.productId === productId);
+      const quantity = items.reduce((sum, item) => sum + toInt(item.quantity, 1), 0);
+      const oldStock = toInt(inventory.currentStock);
+      if (selling && !inventory.allowBackorder && !inventory.isPreOrder &&
+          oldStock - inventory.reservedStock < quantity) throw new Error('Insufficient stock');
+      const nextStock = selling ? Math.max(0, oldStock - quantity) : oldStock + quantity;
+      const nextInventory = await writeInventoryStatus({ ...inventory, currentStock: nextStock }, tx);
+      await createMovement({
+        productId, vendorId: inventory.vendorId,
+        type: selling ? 'ORDER_PLACED' : current.status === 'RETURNED' ? 'ORDER_RETURNED' : 'ORDER_CANCELLED',
+        quantity, oldStock, newStock: nextStock,
+        reason: selling ? 'Order confirmed.' : reason || 'Stock restored.',
+        orderId,
+      }, tx);
+      changed.push({ inventory: nextInventory, name: items[0].product?.name || productId });
+    }
+    await changeVariantStockForOrder(tx, order.items, action);
+    return changed;
+  });
+  if (selling) {
+    for (const item of updated) maybeSendStockAlertsInBackground(item.inventory, item.name);
   }
-  await restoreVariantStockForOrder(orderId);
 }
 
 export async function releaseReservedStockForOrder(orderId:string,_input?:{reason?:string}) {
@@ -550,6 +530,17 @@ export async function releaseReservedStockForOrder(orderId:string,_input?:{reaso
     await lockPaymentOrders(tx,[orderId]);
     await changePaymentStock(tx,[orderId],'RELEASED');
   });
+}
+
+async function lockInventory(tx: Prisma.TransactionClient, productId: string) {
+  if (!isPostgres) {
+    await tx.$executeRaw`UPDATE "Inventory" SET "id" = "id" WHERE 1 = 0`;
+  }
+  const [inventory] = await tx.$queryRaw<InventoryRow[]>`
+    SELECT * FROM "Inventory" WHERE "productId" = ${productId} ${inventoryRowLock()}
+  `;
+  if (!inventory) throw new Error('Inventory not found.');
+  return inventory;
 }
 
 export async function adjustProductStock(input: {
@@ -560,31 +551,29 @@ export async function adjustProductStock(input: {
   adjustedByUserId?: string | null;
 }) {
   await ensureInventoryTables();
-  const inventory = await ensureProductInventory(input.productId);
-  const oldStock = toInt(inventory.currentStock);
-  const quantity = toInt(input.quantity);
-  const nextStock =
-    input.mode === 'SET'
-      ? quantity
-      : input.mode === 'ADD'
-        ? oldStock + quantity
-        : Math.max(0, oldStock - quantity);
+  await ensureProductInventory(input.productId);
+  await prisma.$transaction(async tx => {
+    const inventory = await lockInventory(tx, input.productId);
+    const oldStock = toInt(inventory.currentStock);
+    const quantity = toInt(input.quantity);
+    const nextStock =
+      input.mode === 'SET'
+        ? quantity
+        : input.mode === 'ADD'
+          ? oldStock + quantity
+          : Math.max(0, oldStock - quantity);
 
-  await prisma.$executeRaw`
-    UPDATE "Inventory"
-    SET "currentStock" = ${nextStock}, "updatedAt" = CURRENT_TIMESTAMP
-    WHERE "id" = ${inventory.id}
-  `;
-  await writeInventoryStatus({ ...inventory, currentStock: nextStock });
-  await createMovement({
-    productId: input.productId,
-    vendorId: inventory.vendorId,
-    type: input.mode === 'ADD' ? 'STOCK_ADDED' : input.mode === 'REMOVE' ? 'STOCK_REMOVED' : 'MANUAL_ADJUSTMENT',
-    quantity,
-    oldStock,
-    newStock: nextStock,
-    reason: input.reason || 'Manual stock adjustment.',
-    adjustedByUserId: input.adjustedByUserId,
+    await writeInventoryStatus({ ...inventory, currentStock: nextStock }, tx);
+    await createMovement({
+      productId: input.productId,
+      vendorId: inventory.vendorId,
+      type: input.mode === 'ADD' ? 'STOCK_ADDED' : input.mode === 'REMOVE' ? 'STOCK_REMOVED' : 'MANUAL_ADJUSTMENT',
+      quantity,
+      oldStock,
+      newStock: nextStock,
+      reason: input.reason || 'Manual stock adjustment.',
+      adjustedByUserId: input.adjustedByUserId,
+    }, tx);
   });
 }
 
@@ -601,8 +590,12 @@ export async function updateInventorySettings(input: {
   bulkPricingTiers?: unknown;
 }) {
   await ensureInventoryTables();
-  const inventory = await ensureProductInventory(input.productId);
-  await prisma.$executeRaw`
+  await ensureProductInventory(input.productId);
+  return prisma.$transaction(async tx => {
+    const inventory = await lockInventory(tx, input.productId);
+    const bulkPricing = input.bulkPricingTiers ?? inventory.bulkPricingTiers;
+    const bulkPricingJson = bulkPricing ? JSON.stringify(bulkPricing) : null;
+    await tx.$executeRaw`
     UPDATE "Inventory"
     SET
       "lowStockThreshold" = ${toInt(input.lowStockThreshold, inventory.lowStockThreshold)},
@@ -613,12 +606,15 @@ export async function updateInventorySettings(input: {
       "mpn" = ${input.mpn ?? inventory.mpn ?? null},
       "allowBackorder" = ${input.allowBackorder ?? inventory.allowBackorder},
       "isPreOrder" = ${input.isPreOrder ?? inventory.isPreOrder},
-      "bulkPricingTiers" = ${input.bulkPricingTiers ? JSON.stringify(input.bulkPricingTiers) : inventory.bulkPricingTiers ? JSON.stringify(inventory.bulkPricingTiers) : null}::jsonb,
+      "bulkPricingTiers" = ${isPostgres ? Prisma.sql`CAST(${bulkPricingJson} AS JSONB)` : bulkPricingJson},
       "updatedAt" = CURRENT_TIMESTAMP
     WHERE "id" = ${inventory.id}
   `;
-  const updated = await ensureProductInventory(input.productId);
-  return writeInventoryStatus(updated);
+  const [updated] = await tx.$queryRaw<InventoryRow[]>`
+    SELECT * FROM "Inventory" WHERE "id" = ${inventory.id}
+  `;
+  return writeInventoryStatus(updated, tx);
+  });
 }
 
 export async function getVendorInventoryData(vendorId: string) {

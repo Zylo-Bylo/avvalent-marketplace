@@ -1,0 +1,18 @@
+import {afterAll, beforeAll, expect, it, vi} from 'vitest';
+import {PrismaClient} from '@prisma/client';
+import {PrismaBetterSqlite3} from '@prisma/adapter-better-sqlite3';
+import Database from 'better-sqlite3';
+import {execFileSync} from 'node:child_process';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import path from 'node:path';
+const state=vi.hoisted(()=>({client:null as unknown as PrismaClient}));
+vi.mock('@/lib/prisma',()=>({isPostgres:false,prisma:new Proxy({},{get:(_,key)=>{const value=state.client[key as keyof PrismaClient];return typeof value==='function'?value.bind(state.client):value;}})}));
+import {releaseExpiredReservations,reduceStockForOrder,restoreStockForOrder} from '@/lib/inventory';
+import {reservationExpired} from '@/lib/payment-stock';
+const dir=mkdtempSync(path.join(tmpdir(),'zylo-stock-'));const file=path.join(dir,'fixture.db');
+beforeAll(async()=>{const ddl=execFileSync('node_modules/.bin/prisma',['migrate','diff','--from-empty','--to-schema','prisma/schema.prisma','--script'],{encoding:'utf8'});const db=new Database(file);(db as unknown as {exec(sql:string):void}).exec(ddl.slice(ddl.indexOf('-- CreateTable')));db.close();state.client=new PrismaClient({adapter:new PrismaBetterSqlite3({url:'file:'+file})});
+await state.client.user.create({data:{id:'u',email:'fixture@example.invalid',name:'Fixture',password:'synthetic',role:'VENDOR'}});await state.client.vendor.create({data:{id:'v',userId:'u',storeName:'Fixture'}});await state.client.category.create({data:{id:'c',name:'Fixture',slug:'fixture'}});await state.client.product.create({data:{id:'p',vendorId:'v',categoryId:'c',name:'Fixture',description:'Synthetic local stock fixture',slug:'p',price:370,images:[],inventory:10}});await state.client.productVariant.create({data:{id:'pv',productId:'p',sizeLabel:'M',stockQuantity:10}});});
+afterAll(async()=>{await state.client?.$disconnect();rmSync(dir,{recursive:true,force:true});});
+it('SQLite cart expiry and COD sale/restore execute real SQL and are retry-safe',async()=>{await releaseExpiredReservations();await state.client.order.create({data:{id:'cod',userId:'u',vendorId:'v',totalAmount:370,paymentMethod:'COD',items:{create:[{productId:'p',variantId:'pv',price:370,quantity:1}]}}});await reduceStockForOrder('cod');await reduceStockForOrder('cod');expect((await state.client.product.findUniqueOrThrow({where:{id:'p'}})).inventory).toBe(9);await restoreStockForOrder('cod');await restoreStockForOrder('cod');expect((await state.client.product.findUniqueOrThrow({where:{id:'p'}})).inventory).toBe(10);expect((await state.client.productVariant.findUniqueOrThrow({where:{id:'pv'}})).stockQuantity).toBe(10);});
+it('SQLite expiry accepts both ISO timestamps and Prisma millisecond dates',async()=>{for(const [id,expiresAt] of [['iso','2000-01-01T00:00:00.000Z'],['millis',946684800000],['future','2999-01-01T00:00:00.000Z']] as const){await state.client.$executeRaw`INSERT INTO "StockReservation" (id,"productId",quantity,status,"expiresAt","updatedAt") VALUES (${id},'p',1,'RESERVED',${expiresAt},CURRENT_TIMESTAMP)`;}const rows=await state.client.$queryRaw<{id:string}[]>`SELECT id FROM "StockReservation" WHERE ${reservationExpired()} ORDER BY id`;expect(rows.map(r=>r.id)).toEqual(['iso','millis']);});

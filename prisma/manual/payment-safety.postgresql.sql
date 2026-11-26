@@ -33,6 +33,10 @@ CREATE TABLE "PaymentReconciliation" (
   "eventId" TEXT NOT NULL,
   "attemptId" TEXT NOT NULL REFERENCES "PaymentAttempt"("id") ON DELETE RESTRICT,
   "reason" TEXT NOT NULL,
+  "observedPaymentId" TEXT,
+  "observedState" TEXT NOT NULL CHECK ("observedState" IN ('PAID','FAILED','CANCELLED','EXPIRED')),
+  "observedAmount" BIGINT NOT NULL CHECK ("observedAmount" >= 0),
+  "observedCurrency" TEXT NOT NULL,
   "createdAt" TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY ("provider", "eventId")
 );
@@ -46,6 +50,15 @@ CREATE TABLE "PaymentUnmatchedEvent" (
   PRIMARY KEY ("provider", "eventId")
 );
 REVOKE ALL ON "PaymentAttempt", "PaymentOrderBinding", "PaymentEvent", "PaymentReconciliation", "PaymentUnmatchedEvent" FROM PUBLIC;
+DO $$
+DECLARE
+  client_role TEXT;
+BEGIN
+  FOR client_role IN SELECT rolname FROM pg_roles WHERE rolname IN ('anon', 'authenticated') LOOP
+    EXECUTE format('REVOKE ALL ON "PaymentAttempt", "PaymentOrderBinding", "PaymentEvent", "PaymentReconciliation", "PaymentUnmatchedEvent" FROM %I', client_role);
+  END LOOP;
+END
+$$;
 ALTER TABLE "PaymentAttempt" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "PaymentOrderBinding" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "PaymentEvent" ENABLE ROW LEVEL SECURITY;
