@@ -33,12 +33,19 @@ export function reservationExpired() {
 // Caller owns the Order locks. Inventory is always locked in product-ID order.
 export async function changePaymentStock(tx:Tx, ids:string[], action:'SOLD'|'RELEASED'|'EXPIRED') {
   if(!ids.length)throw Error('PAYMENT_ORDER_SELECTION_REQUIRED');
-  const reservations = await tx.$queryRaw<Reservation[]>`SELECT "id","orderId","productId","quantity" FROM "StockReservation" WHERE "orderId" IN (${Prisma.join(ids)}) AND "status"='RESERVED' ORDER BY "productId","id" ${inventoryRowLock()}`;
+  // Keep dialect syntax in the template, never in an interpolated Sql object.
+  // JSON encodes the ID list as one bound value in both drivers; no ID becomes SQL.
+  const orderIds = JSON.stringify(ids);
+  const reservations = isPostgres
+    ? await tx.$queryRaw<Reservation[]>`SELECT "id","orderId","productId","quantity" FROM "StockReservation" WHERE "orderId" IN (SELECT jsonb_array_elements_text(CAST(${orderIds} AS JSONB))) AND "status"='RESERVED' ORDER BY "productId","id" FOR UPDATE`
+    : await tx.$queryRaw<Reservation[]>`SELECT "id","orderId","productId","quantity" FROM "StockReservation" WHERE "orderId" IN (SELECT value FROM json_each(${orderIds})) AND "status"='RESERVED' ORDER BY "productId","id"`;
   const items = await tx.orderItem.findMany({where:{orderId:{in:ids}},select:{orderId:true,productId:true,variantId:true,quantity:true}});
   const products = [...new Set([...items.map(i=>i.productId),...reservations.map(r=>r.productId)])].sort();
   const inventories = new Map<string,Inventory>();
   for (const id of products) {
-    const rows = await tx.$queryRaw<Inventory[]>`SELECT * FROM "Inventory" WHERE "productId"=${id} ${inventoryRowLock()}`;
+    const rows = isPostgres
+      ? await tx.$queryRaw<Inventory[]>`SELECT * FROM "Inventory" WHERE "productId"=${id} FOR UPDATE`
+      : await tx.$queryRaw<Inventory[]>`SELECT * FROM "Inventory" WHERE "productId"=${id}`;
     if (!rows[0]) throw Error('PAYMENT_INVENTORY_MISSING');
     inventories.set(id,rows[0]);
   }
@@ -56,17 +63,17 @@ export async function changePaymentStock(tx:Tx, ids:string[], action:'SOLD'|'REL
     }
     const variants=[...new Set(items.flatMap(i=>i.variantId?[i.variantId]:[]))].sort();
     for (const id of variants) {
-      const rows=await tx.$queryRaw<{stockQuantity:number;lowStockThreshold:number;productId:string}[]>`SELECT "stockQuantity","lowStockThreshold","productId" FROM "ProductVariant" WHERE "id"=${id} ${inventoryRowLock()}`;
+      type Variant = {stockQuantity:number;lowStockThreshold:number;productId:string};
+      const rows = isPostgres
+        ? await tx.$queryRaw<Variant[]>`SELECT "stockQuantity","lowStockThreshold","productId" FROM "ProductVariant" WHERE "id"=${id} FOR UPDATE`
+        : await tx.$queryRaw<Variant[]>`SELECT "stockQuantity","lowStockThreshold","productId" FROM "ProductVariant" WHERE "id"=${id}`;
       const quantity=items.filter(i=>i.variantId===id).reduce((s,i)=>s+i.quantity,0);
       if (!rows[0] || rows[0].stockQuantity<quantity || items.some(i=>i.variantId===id&&i.productId!==rows[0].productId)) return false;
     }
     // Read the live DB clock only after acquiring every stock lock.
-    const expired = await tx.$queryRaw<{ id: string }[]>`
-      SELECT "id" FROM "StockReservation"
-      WHERE "orderId" IN (${Prisma.join(ids)}) AND "status" = 'RESERVED'
-        AND ${reservationExpired()}
-      LIMIT 1
-    `;
+    const expired = isPostgres
+      ? await tx.$queryRaw<{id:string}[]>`SELECT "id" FROM "StockReservation" WHERE "orderId" IN (SELECT jsonb_array_elements_text(CAST(${orderIds} AS JSONB))) AND "status"='RESERVED' AND "expiresAt" <= (clock_timestamp() AT TIME ZONE 'UTC') LIMIT 1`
+      : await tx.$queryRaw<{id:string}[]>`SELECT "id" FROM "StockReservation" WHERE "orderId" IN (SELECT value FROM json_each(${orderIds})) AND "status"='RESERVED' AND CASE WHEN typeof("expiresAt") IN ('integer', 'real') THEN julianday("expiresAt" / 1000.0, 'unixepoch') ELSE julianday("expiresAt") END <= julianday('now') LIMIT 1`;
     if (expired.length) return false;
     for (const id of variants) {
       const quantity=items.filter(i=>i.variantId===id).reduce((s,i)=>s+i.quantity,0);
