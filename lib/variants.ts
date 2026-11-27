@@ -1,7 +1,6 @@
-import { inventoryRowLock } from './payment-stock';
 import { randomUUID } from 'crypto';
-import { Prisma } from '@prisma/client';
-import { prisma } from '@/lib/prisma';
+import type { Prisma } from '@prisma/client';
+import { isPostgres, prisma } from '@/lib/prisma';
 import { isGuardedPreview } from '@/lib/preview-policy';
 import { assertPreviewDataAccess } from '@/lib/preview-request';
 
@@ -388,7 +387,7 @@ export async function readVariantsForProducts(productIds: string[]) {
 
   return prisma.$queryRaw<ProductVariantRow[]>`
     SELECT * FROM "ProductVariant"
-    WHERE "productId" IN (${Prisma.join(productIds)})
+    WHERE "productId" IN (SELECT value FROM json_each(${JSON.stringify(productIds)}))
     ORDER BY "numericSize", "sizeLabel", "color"
   `;
 }
@@ -460,10 +459,10 @@ export async function validateVariantCartStock(items: CartVariantItem[]) {
   const variantIds = Array.from(
     new Set(variantItems.map((item) => String(item.variantId))),
   );
-  const variants = await prisma.$queryRaw<ProductVariantRow[]>`
-    SELECT * FROM "ProductVariant"
-    WHERE "id" IN (${Prisma.join(variantIds)})
-  `;
+  const ids = JSON.stringify(variantIds);
+  const variants = isPostgres
+    ? await prisma.$queryRaw<ProductVariantRow[]>`SELECT * FROM "ProductVariant" WHERE "id" IN (SELECT jsonb_array_elements_text(CAST(${ids} AS JSONB)))`
+    : await prisma.$queryRaw<ProductVariantRow[]>`SELECT * FROM "ProductVariant" WHERE "id" IN (SELECT value FROM json_each(${ids}))`;
 
   for (const item of variantItems) {
     const variant = variants.find((entry) => entry.id === item.variantId);
@@ -494,9 +493,9 @@ export async function changeVariantStockForOrder(
 ) {
   const variantIds = [...new Set(items.flatMap(item => item.variantId ? [item.variantId] : []))].sort();
   for (const id of variantIds) {
-    const [variant] = await tx.$queryRaw<ProductVariantRow[]>`
-      SELECT * FROM "ProductVariant" WHERE "id" = ${id} ${inventoryRowLock()}
-    `;
+    const [variant] = isPostgres
+      ? await tx.$queryRaw<ProductVariantRow[]>`SELECT * FROM "ProductVariant" WHERE "id"=${id} FOR UPDATE`
+      : await tx.$queryRaw<ProductVariantRow[]>`SELECT * FROM "ProductVariant" WHERE "id"=${id}`;
     if (!variant || items.some(item => item.variantId === id && item.productId !== variant.productId)) {
       throw new Error('Order variant does not match product.');
     }

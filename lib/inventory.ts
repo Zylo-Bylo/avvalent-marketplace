@@ -1,8 +1,8 @@
-import { changePaymentStock, inventoryRowLock, lockPaymentOrders, reservationExpired } from './payment-stock';
+import { changePaymentStock, lockPaymentOrders } from './payment-stock';
 import {aggregateStockUnits,recordStockSale} from './stock-sale-evidence';
 import {restoreProvenStock,type StockRestorationResult} from './stock-restoration';
 import { randomUUID } from 'crypto';
-import { Prisma } from '@prisma/client';
+import type { Prisma } from '@prisma/client';
 import { isPostgres, prisma } from '@/lib/prisma';
 import {
   getVariantsForProducts,
@@ -368,10 +368,14 @@ export async function ensureProductInventory(
 
 export async function releaseExpiredReservations() {
   await ensureInventorySchema();
-  const rows=await prisma.$queryRaw<{orderId:string}[]>`SELECT DISTINCT "orderId" FROM "StockReservation" WHERE "status"='RESERVED' AND ${reservationExpired()} AND "orderId" IS NOT NULL`;
+  const rows = isPostgres
+    ? await prisma.$queryRaw<{orderId:string}[]>`SELECT DISTINCT "orderId" FROM "StockReservation" WHERE "status"='RESERVED' AND "expiresAt" <= (clock_timestamp() AT TIME ZONE 'UTC') AND "orderId" IS NOT NULL`
+    : await prisma.$queryRaw<{orderId:string}[]>`SELECT DISTINCT "orderId" FROM "StockReservation" WHERE "status"='RESERVED' AND CASE WHEN typeof("expiresAt") IN ('integer', 'real') THEN julianday("expiresAt" / 1000.0, 'unixepoch') ELSE julianday("expiresAt") END <= julianday('now') AND "orderId" IS NOT NULL`;
   for(const {orderId} of rows)await prisma.$transaction(async tx=>{
     await lockPaymentOrders(tx,[orderId]);
-    const expired=await tx.$queryRaw<{id:string}[]>`SELECT "id" FROM "StockReservation" WHERE "orderId"=${orderId} AND "status"='RESERVED' AND ${reservationExpired()}`;
+    const expired = isPostgres
+      ? await tx.$queryRaw<{id:string}[]>`SELECT "id" FROM "StockReservation" WHERE "orderId"=${orderId} AND "status"='RESERVED' AND "expiresAt" <= (clock_timestamp() AT TIME ZONE 'UTC')`
+      : await tx.$queryRaw<{id:string}[]>`SELECT "id" FROM "StockReservation" WHERE "orderId"=${orderId} AND "status"='RESERVED' AND CASE WHEN typeof("expiresAt") IN ('integer', 'real') THEN julianday("expiresAt" / 1000.0, 'unixepoch') ELSE julianday("expiresAt") END <= julianday('now')`;
     if(!expired.length)return;
     await changePaymentStock(tx,[orderId],'EXPIRED');
     await tx.order.updateMany({where:{id:orderId,status:'PENDING',paymentMethod:{in:['STRIPE','RAZORPAY']}},data:{status:'CANCELLED',statusNote:'Payment reservation expired. Late payment requires reconciliation.'}});
@@ -384,9 +388,10 @@ export async function getInventoryByProducts(productIds: string[]) {
     return [];
   }
   await Promise.all(productIds.map((id) => ensureProductInventory(id)));
-  return prisma.$queryRaw<InventoryRow[]>`
-    SELECT * FROM "Inventory" WHERE "productId" IN (${Prisma.join(productIds)})
-  `;
+  const ids = JSON.stringify(productIds);
+  return isPostgres
+    ? prisma.$queryRaw<InventoryRow[]>`SELECT * FROM "Inventory" WHERE "productId" IN (SELECT jsonb_array_elements_text(CAST(${ids} AS JSONB)))`
+    : prisma.$queryRaw<InventoryRow[]>`SELECT * FROM "Inventory" WHERE "productId" IN (SELECT value FROM json_each(${ids}))`;
 }
 
 export async function validateCartStock(items: CartStockItem[]) {
@@ -448,7 +453,9 @@ export async function reserveStockForOrder(orderId:string) {
     const existing=await tx.$queryRaw<{id:string}[]>`SELECT "id" FROM "StockReservation" WHERE "orderId"=${orderId}`;
     if(existing.length)throw Error('Reservation already exists');
     for(const productId of [...new Set(current.items.map(i=>i.productId))].sort()) {
-      const rows=await tx.$queryRaw<InventoryRow[]>`SELECT * FROM "Inventory" WHERE "productId"=${productId} ${inventoryRowLock()}`;
+      const rows = isPostgres
+        ? await tx.$queryRaw<InventoryRow[]>`SELECT * FROM "Inventory" WHERE "productId"=${productId} FOR UPDATE`
+        : await tx.$queryRaw<InventoryRow[]>`SELECT * FROM "Inventory" WHERE "productId"=${productId}`;
       const inv=rows[0],quantity=current.items.filter(i=>i.productId===productId).reduce((sum,i)=>sum+i.quantity,0);
       if(!inv||quantity<1||(!inv.allowBackorder&&!inv.isPreOrder&&inv.currentStock-inv.reservedStock<quantity))throw Error('Insufficient stock');
       const reserved=inv.reservedStock+quantity;
@@ -512,9 +519,9 @@ async function lockInventory(tx: Prisma.TransactionClient, productId: string) {
   if (!isPostgres) {
     await tx.$executeRaw`UPDATE "Inventory" SET "id" = "id" WHERE 1 = 0`;
   }
-  const [inventory] = await tx.$queryRaw<InventoryRow[]>`
-    SELECT * FROM "Inventory" WHERE "productId" = ${productId} ${inventoryRowLock()}
-  `;
+  const [inventory] = isPostgres
+    ? await tx.$queryRaw<InventoryRow[]>`SELECT * FROM "Inventory" WHERE "productId"=${productId} FOR UPDATE`
+    : await tx.$queryRaw<InventoryRow[]>`SELECT * FROM "Inventory" WHERE "productId"=${productId}`;
   if (!inventory) throw new Error('Inventory not found.');
   return inventory;
 }
@@ -571,7 +578,7 @@ export async function updateInventorySettings(input: {
     const inventory = await lockInventory(tx, input.productId);
     const bulkPricing = input.bulkPricingTiers ?? inventory.bulkPricingTiers;
     const bulkPricingJson = bulkPricing ? JSON.stringify(bulkPricing) : null;
-    await tx.$executeRaw`
+    if (isPostgres) await tx.$executeRaw`
     UPDATE "Inventory"
     SET
       "lowStockThreshold" = ${toInt(input.lowStockThreshold, inventory.lowStockThreshold)},
@@ -582,7 +589,22 @@ export async function updateInventorySettings(input: {
       "mpn" = ${input.mpn ?? inventory.mpn ?? null},
       "allowBackorder" = ${input.allowBackorder ?? inventory.allowBackorder},
       "isPreOrder" = ${input.isPreOrder ?? inventory.isPreOrder},
-      "bulkPricingTiers" = ${isPostgres ? Prisma.sql`CAST(${bulkPricingJson} AS JSONB)` : bulkPricingJson},
+      "bulkPricingTiers" = CAST(${bulkPricingJson} AS JSONB),
+      "updatedAt" = CURRENT_TIMESTAMP
+    WHERE "id" = ${inventory.id}
+  `;
+  else await tx.$executeRaw`
+    UPDATE "Inventory"
+    SET
+      "lowStockThreshold" = ${toInt(input.lowStockThreshold, inventory.lowStockThreshold)},
+      "criticalStockThreshold" = ${toInt(input.criticalStockThreshold, inventory.criticalStockThreshold)},
+      "minimumOrderQuantity" = ${toInt(input.minimumOrderQuantity, inventory.minimumOrderQuantity)},
+      "maximumOrderQuantity" = ${input.maximumOrderQuantity ?? inventory.maximumOrderQuantity ?? null},
+      "restockDate" = ${input.restockDate ? new Date(input.restockDate) : inventory.restockDate || null},
+      "mpn" = ${input.mpn ?? inventory.mpn ?? null},
+      "allowBackorder" = ${input.allowBackorder ?? inventory.allowBackorder},
+      "isPreOrder" = ${input.isPreOrder ?? inventory.isPreOrder},
+      "bulkPricingTiers" = ${bulkPricingJson},
       "updatedAt" = CURRENT_TIMESTAMP
     WHERE "id" = ${inventory.id}
   `;

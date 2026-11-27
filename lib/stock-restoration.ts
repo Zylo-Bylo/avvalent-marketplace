@@ -1,6 +1,6 @@
 import {randomUUID} from 'node:crypto';
-import {prisma} from './prisma';
-import {changePaymentStock,inventoryRowLock,lockPaymentOrders} from './payment-stock';
+import {isPostgres,prisma} from './prisma';
+import {changePaymentStock,lockPaymentOrders} from './payment-stock';
 import {aggregateStockUnits,stockUnitKey,type StockUnit} from './stock-sale-evidence';
 
 type Sale = StockUnit & {id:string;orderId:string;saleMovementId:string;variantKey:string};
@@ -26,7 +26,9 @@ export async function restoreProvenStock(orderId:string,reason?:string):Promise<
     if(exchange.length)return reconcile('EXCHANGE_STOCK_REQUIRES_RECONCILIATION');
     let expected:StockUnit[];
     try {expected=aggregateStockUnits(order.items);}catch{return reconcile('INVALID_SAVED_ORDER_UNITS');}
-    const sales=await tx.$queryRaw<Sale[]>`SELECT * FROM "StockSaleEvidence" WHERE "orderId"=${orderId} ORDER BY "productId","variantKey" ${inventoryRowLock()}`;
+    const sales = isPostgres
+      ? await tx.$queryRaw<Sale[]>`SELECT * FROM "StockSaleEvidence" WHERE "orderId"=${orderId} ORDER BY "productId","variantKey" FOR UPDATE`
+      : await tx.$queryRaw<Sale[]>`SELECT * FROM "StockSaleEvidence" WHERE "orderId"=${orderId} ORDER BY "productId","variantKey"`;
     const movements=await tx.$queryRaw<Movement[]>`SELECT "id","orderId","productId","type","quantity","oldStock","newStock" FROM "StockMovement" WHERE "orderId"=${orderId} AND "type" IN ('ORDER_PLACED','ORDER_RETURNED','ORDER_CANCELLED')`;
     if(!sales.length) {
       // Releasing an unsold checkout hold is not a restoration. Admit only a
@@ -34,7 +36,9 @@ export async function restoreProvenStock(orderId:string,reason?:string):Promise<
       const held=await tx.$queryRaw<{productId:string;quantity:number}[]>`SELECT "productId","quantity" FROM "StockReservation" WHERE "orderId"=${orderId} AND "status"='RESERVED'`;
       if(order.status==='CANCELLED'&&!movements.length&&held.length) {
         for(const productId of [...new Set(expected.map(u=>u.productId))].sort()) {
-          const rows=await tx.$queryRaw<Inventory[]>`SELECT * FROM "Inventory" WHERE "productId"=${productId} ${inventoryRowLock()}`;
+          const rows = isPostgres
+            ? await tx.$queryRaw<Inventory[]>`SELECT * FROM "Inventory" WHERE "productId"=${productId} FOR UPDATE`
+            : await tx.$queryRaw<Inventory[]>`SELECT * FROM "Inventory" WHERE "productId"=${productId}`;
           const product=await tx.product.findUnique({where:{id:productId},select:{inventory:true}});
           if(!rows[0]||!product||product.inventory!==rows[0].currentStock||rows[0].reservedStock<held.filter(r=>r.productId===productId).reduce((sum,r)=>sum+r.quantity,0))return reconcile('UNSOLD_RESERVATION_REQUIRES_REVIEW');
         }
@@ -57,14 +61,18 @@ export async function restoreProvenStock(orderId:string,reason?:string):Promise<
     if(!eligible.length)return {outcome:'ALREADY_RESTORED',restoredQuantity:0};
     const productIds=[...new Set(eligible.map(s=>s.productId))].sort(),inventories=new Map<string,Inventory>();
     for(const productId of productIds) {
-      const rows=await tx.$queryRaw<Inventory[]>`SELECT * FROM "Inventory" WHERE "productId"=${productId} ${inventoryRowLock()}`;
+      const rows = isPostgres
+        ? await tx.$queryRaw<Inventory[]>`SELECT * FROM "Inventory" WHERE "productId"=${productId} FOR UPDATE`
+        : await tx.$queryRaw<Inventory[]>`SELECT * FROM "Inventory" WHERE "productId"=${productId}`;
       const product=await tx.product.findUnique({where:{id:productId},select:{inventory:true}});
       if(!rows[0]||!product||product.inventory!==rows[0].currentStock)return reconcile('CURRENT_INVENTORY_REQUIRES_REVIEW');
       inventories.set(productId,rows[0]);
     }
     const variantIds=[...new Set(eligible.flatMap(s=>s.variantId?[s.variantId]:[]))].sort();
     for(const variantId of variantIds) {
-      const rows=await tx.$queryRaw<{productId:string;stockQuantity:number}[]>`SELECT "productId","stockQuantity" FROM "ProductVariant" WHERE "id"=${variantId} ${inventoryRowLock()}`;
+      const rows = isPostgres
+        ? await tx.$queryRaw<{productId:string;stockQuantity:number}[]>`SELECT "productId","stockQuantity" FROM "ProductVariant" WHERE "id"=${variantId} FOR UPDATE`
+        : await tx.$queryRaw<{productId:string;stockQuantity:number}[]>`SELECT "productId","stockQuantity" FROM "ProductVariant" WHERE "id"=${variantId}`;
       if(!rows[0]||rows[0].stockQuantity<0||eligible.some(s=>s.variantId===variantId&&s.productId!==rows[0].productId))return reconcile('CURRENT_VARIANT_REQUIRES_REVIEW');
     }
     // All evidence and stock rows are admitted before the first quantity write.
