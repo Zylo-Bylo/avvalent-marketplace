@@ -62,7 +62,20 @@ export async function GET(
     return NextResponse.json({ error: access.error }, { status: access.status });
   }
 
-  return NextResponse.json({ trust: await getOrderTrustSnapshot(id) });
+  try {
+    // Read paths use the explicit return-refund-safety PostgreSQL migration.
+    // Never bootstrap tables with the runtime application role.
+    return NextResponse.json({ trust: await getOrderTrustSnapshot(id, false) });
+  } catch (error) {
+    const code = (error as { meta?: { code?: string } })?.meta?.code;
+    if (code === '42P01' || code === '42703') {
+      return NextResponse.json(
+        { error: 'Trust schema migration required', code: 'TRUST_SCHEMA_MIGRATION_REQUIRED' },
+        { status: 503 },
+      );
+    }
+    return NextResponse.json({ error: 'Trust details unavailable' }, { status: 500 });
+  }
 }
 
 export async function PATCH(
