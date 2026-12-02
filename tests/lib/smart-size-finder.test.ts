@@ -1,0 +1,17 @@
+import { expect, it } from 'vitest';
+import { findWaistSize, isMensBottomWear, readSavedWaistChart } from '@/lib/smart-size-finder';
+const chart=readSavedWaistChart('S = waist 28-30 in | M = waist 31-33 in | L = waist 34-36 in');
+const variants=[{id:'navy-m',sizeLabel:'M',numericSize:'32',color:'Navy',stockQuantity:3,status:'LOW_STOCK'}, {id:'black-m',sizeLabel:'M',color:'Black',stockQuantity:9,status:'IN_STOCK'}];
+it.each([['Men’s Bottom Wear',true],["Men's Fashion / Jeans",true],['Mens Bottomwear',true],["Women's Bottom Wear",false],["Men's Shirts",false]])('restricts category %s', (category,expected)=>expect(isMensBottomWear(category as string)).toBe(expected));
+it('reads explicit vendor waist ranges without size-label assumptions',()=>{expect(chart).toHaveLength(3);expect(chart[1]).toMatchObject({size:'M',minCm:31*2.54,maxCm:33*2.54});});
+it('reads explicit trailing waist and metric measurements',()=>expect(readSavedWaistChart('32 = 80-84 cm waist')[0]).toMatchObject({size:'32',minCm:80,maxCm:84}));
+it.each([undefined,'','M = 32','M = chest 32 in','M = waist 34-30 in','M = waist 0 in','M = waist 32 in | m = waist 32 in','M = waist 32 in | missing units'])('rejects absent/unsafe measurement evidence: %s',mapping=>expect(readSavedWaistChart(mapping)).toEqual([]));
+it('suggests exactly the same-color in-stock variant',()=>expect(findWaistSize(chart,variants,'Navy',32,'in')).toEqual({kind:'MATCH',size:'M',variantId:'navy-m'}));
+it('converts cm without adding fit allowance',()=>expect(findWaistSize(chart,variants,'Navy',81.28,'cm')).toMatchObject({kind:'MATCH',variantId:'navy-m'}));
+it('does not substitute other-color stock',()=>expect(findWaistSize(chart,[{...variants[0],stockQuantity:0},variants[1]],'Navy',32,'in')).toEqual({kind:'OUT_OF_STOCK',size:'M'}));
+it('rejects an unavailable status despite positive quantity',()=>expect(findWaistSize(chart,[{...variants[0],status:'OUT_OF_STOCK'}],'Navy',32,'in')).toMatchObject({kind:'OUT_OF_STOCK'}));
+it('does not round or choose a nearby in-stock size',()=>expect(findWaistSize(chart,variants,'Navy',30.5,'in')).toEqual({kind:'NO_MATCH'}));
+it('does not resolve overlapping chart boundaries by guessing',()=>expect(findWaistSize(readSavedWaistChart('S = waist 30-32 in | M = waist 32-34 in'),variants,'Navy',32,'in')).toEqual({kind:'AMBIGUOUS'}));
+it('rejects ambiguous matching variant rows',()=>expect(findWaistSize(chart,[variants[0],{...variants[0],id:'duplicate'}],'Navy',32,'in')).toEqual({kind:'AMBIGUOUS'}));
+it('requires saved chart and explicit color',()=>{expect(findWaistSize([],variants,'Navy',32,'in')).toEqual({kind:'NO_CHART'});expect(findWaistSize(chart,variants,'',32,'in')).toEqual({kind:'COLOR_REQUIRED'});});
+it.each([0,-1,NaN,Infinity])('rejects invalid waist %s',waist=>expect(findWaistSize(chart,variants,'Navy',waist,'in')).toEqual({kind:'INVALID_INPUT'}));

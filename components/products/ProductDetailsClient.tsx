@@ -7,6 +7,8 @@ import { useEffect, useMemo, useState } from "react";
 import Navbar from "@/components/navbar/Navbar";
 import { useCartStore } from "@/store/cart-store";
 import { useWishlistStore } from "@/store/wishlist-store";
+import SmartSizeFinder from "@/components/products/SmartSizeFinder";
+import { isMensBottomWear, readSavedWaistChart } from "@/lib/smart-size-finder";
 
 type Product = {
   id: string;
@@ -146,6 +148,14 @@ function getSizeGuideRows(product: Product, details: Record<string, string>) {
   const isFootwear = /shoe|sandal|slipper|footwear/.test(text);
   const brandMapping = details["Brand size mapping"];
 
+  const savedWaistRows = readSavedWaistChart(brandMapping);
+  if (savedWaistRows.length) {
+    return savedWaistRows.map(row => ({
+      indiaSize: row.size, ukSize: "", usSize: "", euSize: "", chest: "",
+      waist: row.measurement, hip: "", length: "", footLength: "", key: row.size,
+    }));
+  }
+
   if (brandMapping) {
     return brandMapping.split(/[,|]/).map((item, index) => {
       const [indiaSize = item, ukSize = "", usSize = "", euSize = ""] = item
@@ -240,6 +250,7 @@ export default function ProductDetailsClient({
   const [selectedImage, setSelectedImage] = useState(0);
   const [isZoomModalOpen, setIsZoomModalOpen] = useState(false);
   const [isSizeGuideOpen, setIsSizeGuideOpen] = useState(false);
+  const [isSizeFinderOpen, setIsSizeFinderOpen] = useState(false);
   const [selectedSize, setSelectedSize] = useState("");
   const [selectedColor, setSelectedColor] = useState("");
   const [selectedVariantId, setSelectedVariantId] = useState("");
@@ -688,14 +699,34 @@ export default function ProductDetailsClient({
                       </p>
                     )}
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setIsSizeGuideOpen(true)}
-                    className="text-sm font-bold text-pink-600"
-                  >
-                    Size Guide
-                  </button>
+                  <div className="flex flex-wrap items-center justify-end gap-3">
+                    {isMensBottomWear(product.category?.name, product.subcategory?.name) && (
+                      <button type="button" aria-expanded={isSizeFinderOpen}
+                        onClick={() => setIsSizeFinderOpen(!isSizeFinderOpen)}
+                        className="text-sm font-bold text-pink-600">Smart Size Finder</button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setIsSizeGuideOpen(true)}
+                      className="text-sm font-bold text-pink-600"
+                    >
+                      Size Guide
+                    </button>
+                  </div>
                 </div>
+                {isSizeFinderOpen && isMensBottomWear(product.category?.name, product.subcategory?.name) && (
+                  <SmartSizeFinder key={product.id}
+                    rows={readSavedWaistChart(parsedDescription.details["Brand size mapping"])}
+                    variants={variants} color={selectedColor}
+                    onShowGuide={() => setIsSizeGuideOpen(true)}
+                    onChooseVariant={variantId => {
+                      const variant = variants.find(item => item.id === variantId);
+                      if (!variant || variant.stockQuantity <= 0 ||
+                          (String(variant.color || "Default").trim() || "Default") !== selectedColor) return;
+                      setSelectedVariantId(variant.id);
+                      setSelectedSize(getVariantSizeLabel(variant, fallbackVariantSize));
+                    }} />
+                )}
                 <div className="mt-4 flex flex-wrap gap-3">
                   {hasVariants
                     ? sizeVariants.map((variant) => {
@@ -712,6 +743,7 @@ export default function ProductDetailsClient({
                               setSelectedColor(String(variant.color || "Default").trim() || "Default");
                             }}
                             disabled={disabled}
+                            aria-pressed={isSelected}
                             className={`min-w-16 rounded-full border px-4 py-2 text-sm font-bold transition ${
                               disabled
                                 ? "cursor-not-allowed border-gray-200 bg-gray-100 text-gray-400"
@@ -1087,6 +1119,13 @@ export default function ProductDetailsClient({
               </button>
             </div>
             <div className="overflow-auto p-4">
+              {isMensBottomWear(product.category?.name, product.subcategory?.name) &&
+                !readSavedWaistChart(parsedDescription.details["Brand size mapping"]).length && (
+                <p className="mb-3 rounded-md bg-yellow-50 p-3 text-sm text-yellow-900">
+                  Product-specific waist measurements are unavailable. This guide is reference only,
+                  not a size recommendation. Confirm measurements with the vendor.
+                </p>
+              )}
               <table className="w-full min-w-[720px] border-collapse text-left text-sm">
                 <thead>
                   <tr className="bg-gray-100 text-gray-700">
