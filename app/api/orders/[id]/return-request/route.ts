@@ -65,7 +65,16 @@ export async function GET(
     return NextResponse.json({ error: 'Order not found' }, { status: 404 });
   }
 
-  return NextResponse.json({ request: await getExistingRequest(id) });
+  try {
+    return NextResponse.json({ request: await getExistingRequest(id, false) });
+  } catch (error) {
+    const code = (error as { code?: string; meta?: { code?: string } })?.meta?.code
+      ?? (error as { code?: string })?.code;
+    if (code === '42P01' || code === '42703') {
+      return NextResponse.json({ error: 'Return schema migration required', code: 'RETURN_SCHEMA_MIGRATION_REQUIRED' }, { status: 503 });
+    }
+    return NextResponse.json({ error: 'Return details unavailable' }, { status: 500 });
+  }
 }
 
 export async function POST(
