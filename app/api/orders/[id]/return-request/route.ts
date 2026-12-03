@@ -33,9 +33,11 @@ async function getUserId() {
   return session?.userId || null;
 }
 
-async function getExistingRequest(orderId: string) {
-  await ensureReturnRefundTable();
-  await ensureTrustTables();
+async function getExistingRequest(orderId: string, initializeSchema = true) {
+  if (initializeSchema) {
+    await ensureReturnRefundTable();
+    await ensureTrustTables();
+  }
 
   const rows = await prisma.$queryRaw<ReturnRequestRow[]>`
     SELECT * FROM "ReturnRefundRequest"
