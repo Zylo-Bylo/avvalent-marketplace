@@ -9,6 +9,7 @@ import { useCartStore } from "@/store/cart-store";
 import { useWishlistStore } from "@/store/wishlist-store";
 import SmartSizeFinder from "@/components/products/SmartSizeFinder";
 import { isMensBottomWear, readSavedWaistChart } from "@/lib/smart-size-finder";
+import { getDisplayDiscountPercent } from "@/lib/display-discount";
 
 type Product = {
   id: string;
@@ -384,10 +385,7 @@ export default function ProductDetailsClient({
   ].filter(([, value]) => value);
   const currentPrice = Number(selectedVariant?.price || product?.price || 0);
   const currentMrp = Number(selectedVariant?.mrp || product?.mrp || 0);
-  const currentDiscount =
-    currentMrp > currentPrice
-      ? Math.round(((currentMrp - currentPrice) / currentMrp) * 100)
-      : Number(product?.discountPercent || 0);
+  const currentDiscount = getDisplayDiscountPercent(currentPrice, currentMrp);
   const currentHasDeal = Boolean(currentMrp && currentMrp > currentPrice);
   const reviewCount = product?._count?.reviews || getSellerMetric(product?.id || "product", 12, 180);
   const sellerFollowerCount = getSellerMetric(product?.vendor?.id || product?.id || "vendor", 120, 2400);
@@ -424,7 +422,7 @@ export default function ProductDetailsClient({
         category: categoryName,
         price: Number(selectedVariant?.price || product.price),
         mrp: selectedVariant?.mrp || product.mrp || undefined,
-        discountPercent: product.discountPercent || undefined,
+        discountPercent: currentDiscount,
         shippingCharge: product.shippingCharge || undefined,
         image: images[0],
       });

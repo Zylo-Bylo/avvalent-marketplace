@@ -1,5 +1,7 @@
 'use client';
 
+import { getDisplayDiscountPercent } from '@/lib/display-discount';
+
 import Link from 'next/link';
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
@@ -84,6 +86,7 @@ export default function CheckoutPage() {
   );
   const [loading, setLoading] = useState(false);
   const [authChecking, setAuthChecking] = useState(true);
+  const [cartHydrated, setCartHydrated] = useState(false);
   const [authRequired, setAuthRequired] = useState(false);
   const [checkoutAuthToken, setCheckoutAuthToken] = useState('');
   const [error, setError] = useState('');
@@ -103,10 +106,19 @@ export default function CheckoutPage() {
   const loginUrl = `/login?role=customer&next=${encodeURIComponent('/checkout')}`;
 
   useEffect(() => {
-    if (!orderPlaced && items.length === 0) {
+    const finish = () => setCartHydrated(true);
+    const unsubscribe = useCartStore.persist.onFinishHydration(finish);
+    if (useCartStore.persist.hasHydrated()) finish();
+    return unsubscribe;
+  }, []);
+
+  useEffect(() => {
+    // The server snapshot is empty even when the browser has a saved cart.
+    // Wait for its first client render before deciding it is actually empty.
+    if (cartHydrated && !orderPlaced && items.length === 0) {
       router.push('/cart');
     }
-  }, [items, orderPlaced, router]);
+  }, [cartHydrated, items, orderPlaced, router]);
 
   useEffect(() => {
     let isActive = true;
@@ -658,9 +670,10 @@ export default function CheckoutPage() {
                         </p>
                       )}
                       {item.mrp && item.mrp > item.price && (
-                        <p className="text-xs text-green-700">
-                          {item.discountPercent || 0}% off MRP
-                        </p>
+                        <div className="text-xs text-green-700">
+                          <span className="line-through text-slate-500">MRP Rs. {item.mrp}</span>
+                          <p>{getDisplayDiscountPercent(item.price, item.mrp)}% off MRP</p>
+                        </div>
                       )}
                       <p className="text-xs text-green-700">
                         Delivery {item.shippingCharge ? `Rs. ${item.shippingCharge} included` : "included"}

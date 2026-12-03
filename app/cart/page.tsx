@@ -3,6 +3,7 @@
 import Link from "next/link";
 import Image from "next/image";
 import { useCartStore } from "@/store/cart-store";
+import { getDisplayDiscountPercent } from "@/lib/display-discount";
 
 export default function CartPage() {
   const items = useCartStore((state) => state.items);
@@ -95,7 +96,7 @@ export default function CartPage() {
                     <p className="text-sm text-gray-500">
                       <span className="line-through">Rs. {item.mrp}</span>{" "}
                       <span className="font-semibold text-green-700">
-                        {item.discountPercent || 0}% off
+                        {getDisplayDiscountPercent(item.price, item.mrp)}% off
                       </span>
                     </p>
                   )}
