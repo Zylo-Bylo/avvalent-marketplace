@@ -23,7 +23,7 @@ export function readQuotePreviewConfig(env:NodeJS.ProcessEnv=process.env):QuoteP
 export function reviewerMatches(value:string|null,c:QuotePreviewConfig){if(!value)return false;const a=Buffer.from(value),b=Buffer.from(c.reviewer);if(a.length!==b.length)return false;return timingSafeEqual(a,b);}
 export function previewRequestFailure(request:Request):{code:string;status:number}|null{
  if(!quotePreviewRequested())return null;
- try{const c=readQuotePreviewConfig()!;const u=new URL(request.url),p=u.pathname,m=request.method.toUpperCase();if(!c.hosts.includes(u.host)||(!c.local&&u.protocol!=='https:'))return{code:'QUOTE_PREVIEW_TARGET_REJECTED',status:403};
+ try{const c=readQuotePreviewConfig()!;const u=new URL(request.url),p=u.pathname,m=request.method.toUpperCase();const incomingHost=request.headers.get('host')||u.host;const localInternal=c.local&&u.hostname==='localhost'&&incomingHost==='127.0.0.1:'+u.port;if(!c.hosts.includes(incomingHost)||(u.host!==incomingHost&&!localInternal)||(!c.local&&u.protocol!=='https:'))return{code:'QUOTE_PREVIEW_TARGET_REJECTED',status:403};
  if(m==='GET'&&/^\/_next\/static\//.test(p))return null;
  if(!reviewerMatches(request.headers.get('x-zylo-quote-reviewer'),c))return{code:'QUOTE_PREVIEW_REVIEWER_REQUIRED',status:403};
  if(p==='/api/internal/quote-preview-attestation'&&m==='POST')return null;

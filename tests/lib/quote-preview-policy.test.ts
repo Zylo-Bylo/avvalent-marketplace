@@ -16,3 +16,6 @@ it('non-ASCII credentials fail without throwing',()=>expect(reviewerMatches('é'
 it('denies ordinary app pages and role inspector GET',()=>{expect(previewRequestFailure(req('/order/quote-paid-cap','GET'))?.status).toBe(403);expect(previewRequestFailure(req('/api/admin/orders','GET'))?.status).toBe(403);});
 
 it('expired admission closes every API',()=>{vi.stubEnv('ZYLO_QUOTE_PREVIEW_EXPIRES_AT','2020-01-01T00:00:00Z');expect(previewRequestFailure(req('/api/internal/quote-preview-attestation'))?.status).toBe(503);});
+
+it('accepts Next local internal localhost only with exact admitted Host',()=>{expect(previewRequestFailure(new Request('http://localhost:3144/api/internal/quote-preview-attestation',{method:'POST',headers:{host:'127.0.0.1:3144','x-zylo-quote-reviewer':token}}))).toBeNull();});
+it('rejects mismatched incoming Host',()=>expect(previewRequestFailure(new Request('http://127.0.0.1:3144/api/internal/quote-preview-attestation',{method:'POST',headers:{host:'other.example','x-zylo-quote-reviewer':token}}))?.status).toBe(403));
