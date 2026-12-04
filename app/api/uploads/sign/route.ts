@@ -1,3 +1,4 @@
+import {quotePreviewWriteBlock} from '@/lib/quote-preview-http';
 import { cookies } from 'next/headers';
 import { NextRequest, NextResponse } from 'next/server';
 import { verifyToken } from '@/lib/auth';
@@ -88,6 +89,7 @@ async function ensureBucket() {
 }
 
 export async function POST(request: NextRequest) {
+  const previewBlocked=quotePreviewWriteBlock(); if(previewBlocked)return previewBlocked;
   if (!hasUploadProvider()) {
     return NextResponse.json(
       {

@@ -1,3 +1,4 @@
+import {quotePreviewWriteBlock} from '@/lib/quote-preview-http';
 import { NextResponse } from 'next/server';
 import { requireAdminApiUser } from '@/lib/admin-auth';
 import {
@@ -20,6 +21,7 @@ export async function PATCH(
   request: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
+  const previewBlocked=quotePreviewWriteBlock(); if(previewBlocked)return previewBlocked;
   const auth = await requireAdminApiUser();
   if (auth.response) return auth.response;
 

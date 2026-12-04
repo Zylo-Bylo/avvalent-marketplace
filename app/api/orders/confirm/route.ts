@@ -1,3 +1,4 @@
+import {quotePreviewWriteBlock} from '@/lib/quote-preview-http';
 import Razorpay from 'razorpay';
 import Stripe from 'stripe';
 import crypto from 'crypto';
@@ -80,6 +81,7 @@ async function loadOrders(orderIds: string[]) {
 }
 
 export async function POST(request: Request) {
+  const previewBlocked=quotePreviewWriteBlock(); if(previewBlocked)return previewBlocked;
   try {
     const body = (await request.json()) as ConfirmPayload;
     const { orderId, orderIds, paymentMethod, sessionId, razorpayPaymentId, razorpayOrderId, razorpaySignature } = body;

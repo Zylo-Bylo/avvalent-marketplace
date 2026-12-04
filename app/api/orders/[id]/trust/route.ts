@@ -1,3 +1,4 @@
+import {quotePreviewWriteBlock} from '@/lib/quote-preview-http';
 import { NextResponse } from 'next/server';
 import { randomUUID } from 'crypto';
 import { getOrderStatusUpdateData } from '@/lib/order-status';
@@ -82,6 +83,7 @@ export async function PATCH(
   request: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
+  const previewBlocked=quotePreviewWriteBlock(); if(previewBlocked)return previewBlocked;
   const { id } = await params;
   const access = await getAccessibleOrder(id);
 

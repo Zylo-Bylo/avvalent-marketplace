@@ -1,3 +1,4 @@
+import {quotePreviewWriteBlock} from '@/lib/quote-preview-http';
 import Razorpay from 'razorpay';
 import Stripe from 'stripe';
 import { NextResponse } from 'next/server';
@@ -80,6 +81,7 @@ function notifyOrderPlacedInBackground(orderIds: string[], source: string) {
 }
 
 export async function POST(request: Request) {
+  const previewBlocked=quotePreviewWriteBlock(); if(previewBlocked)return previewBlocked;
   try {
     const session =
       (await getAuthSession()) ||
