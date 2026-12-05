@@ -28,6 +28,8 @@ export default function CustomerReturnQuote({ orderId, quantities }: {
   const [quote, setQuote] = useState<Quote | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [ready, setReady] = useState(false);
+  useEffect(() => { setReady(true); }, []);
   const request = useRef<AbortController | null>(null);
   // One generation per scenario/request prevents a late response replacing a new quote.
   const generation = useRef(0);
@@ -88,13 +90,13 @@ export default function CustomerReturnQuote({ orderId, quantities }: {
       </p>
       <label className="mt-3 block text-sm font-semibold text-slate-700">
         Return scenario
-        <select value={fault} onChange={(event) => changeFault(event.target.value as Fault)}
+        <select disabled={!ready} value={fault} onChange={(event) => changeFault(event.target.value as Fault)}
           className="mt-1 w-full rounded-xl border border-gray-300 bg-white px-3 py-2 text-slate-900">
           <option value="CUSTOMER_CHOICE">Customer-choice full return</option>
           <option value="VENDOR_FAULT">Vendor-fault full return</option>
         </select>
       </label>
-      <button type="button" onClick={previewQuote} disabled={loading}
+      <button type="button" onClick={previewQuote} disabled={!ready || loading}
         className="mt-3 rounded-xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white disabled:opacity-60">
         {loading ? 'Loading refund quote…' : 'Preview refund quote'}
       </button>
