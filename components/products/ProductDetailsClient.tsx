@@ -568,6 +568,7 @@ export default function ProductDetailsClient({
   const [product, setProduct] = useState<Product | null>(initialProduct);
   const [loading, setLoading] = useState(!initialProduct);
   const [selectedImage, setSelectedImage] = useState(0);
+  const [waistGuideRequest, setWaistGuideRequest] = useState(0);
   const [selectedSize, setSelectedSize] = useState("");
   const [selectedColor, setSelectedColor] = useState("");
   const [selectedVariantId, setSelectedVariantId] = useState("");
@@ -1106,11 +1107,12 @@ export default function ProductDetailsClient({
                   {isMensBottomWear(product.category?.name, product.subcategory?.name) && <SavedWaistSizeFinder
                     rows={readSavedWaistChart(parsedDescription.details["Brand size mapping"])}
                     variants={variants} color={selectedColor}
-                    onShowGuide={() => { document.getElementById('saved-waist-size-guide')?.scrollIntoView({block:'center'}); }}
+                    onShowGuide={() => setWaistGuideRequest(value => value + 1)}
                     onChooseVariant={id => { const variant=variants.find(v=>v.id===id); if(!variant || variant.stockQuantity<=0 || (String(variant.color||'Default').trim()||'Default')!==selectedColor)return;setSelectedVariantId(id);selectSize(getVariantSizeLabel(variant, fallbackVariantSize)); }} />}
                   <div id="saved-waist-size-guide">
                   <SmartSizeFinder
-                    sizeGuide={isMensBottomWear(product.category?.name, product.subcategory?.name) && initialSizeGuide ? {...initialSizeGuide, smartSizeFinder: {...initialSizeGuide.smartSizeFinder, enabled:false}} : initialSizeGuide}
+                    chartOpenRequest={waistGuideRequest}
+                    sizeGuide={isMensBottomWear(product.category?.name, product.subcategory?.name) && initialSizeGuide ? {...initialSizeGuide, smartSizeFinder: initialSizeGuide.smartSizeFinder ? {...initialSizeGuide.smartSizeFinder, enabled:false} : undefined} : initialSizeGuide}
                     sizeOptions={sizeOptions.map((option) => ({
                       label: option.label,
                       available: option.available,

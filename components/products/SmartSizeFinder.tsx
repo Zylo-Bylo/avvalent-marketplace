@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { CategorySizeGuide } from "@/lib/category-size-guide";
 import {
   canUseSmartSizeFinder,
@@ -16,6 +16,7 @@ type SizeOption = {
 };
 
 type SmartSizeFinderProps = {
+  chartOpenRequest?: number;
   sizeGuide: CategorySizeGuide | null;
   sizeOptions: SizeOption[];
   onSelectSize: (size: string) => void;
@@ -26,11 +27,13 @@ function clean(value: unknown) {
 }
 
 export default function SmartSizeFinder({
+  chartOpenRequest = 0,
   sizeGuide,
   sizeOptions,
   onSelectSize,
 }: SmartSizeFinderProps) {
   const [chartOpen, setChartOpen] = useState(false);
+  useEffect(() => { if (chartOpenRequest > 0) setChartOpen(true); }, [chartOpenRequest]);
   const [finderOpen, setFinderOpen] = useState(false);
   const [fitPreference, setFitPreference] = useState<FitPreference>("regular");
   const [measurements, setMeasurements] = useState<Record<string, string>>({});
