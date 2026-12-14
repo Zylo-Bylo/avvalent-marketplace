@@ -1,5 +1,4 @@
 import { randomUUID } from 'crypto';
-import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 
 export type ProductVariantInput = {
@@ -347,6 +346,12 @@ export async function replaceProductVariants(
   }
 }
 
+const checkoutVariantSelect = {
+  id: true, productId: true, sizeLabel: true, numericSize: true, color: true,
+  sku: true, stockQuantity: true, price: true, vendorPrice: true, mrp: true,
+  imageUrl: true, status: true, lowStockThreshold: true, createdAt: true, updatedAt: true,
+} as const;
+
 export async function getVariantsForProducts(productIds: string[]) {
   if (productIds.length === 0) {
     return [];
@@ -354,11 +359,11 @@ export async function getVariantsForProducts(productIds: string[]) {
 
   await ensureVariantSchema();
 
-  return prisma.$queryRaw<ProductVariantRow[]>`
-    SELECT * FROM "ProductVariant"
-    WHERE "productId" IN (${Prisma.join(productIds)})
-    ORDER BY "numericSize", "sizeLabel", "color"
-  `;
+  return prisma.productVariant.findMany({
+    where: { productId: { in: productIds } },
+    orderBy: [{ numericSize: 'asc' }, { sizeLabel: 'asc' }, { color: 'asc' }],
+    select: checkoutVariantSelect,
+  });
 }
 
 export async function getProductVariants(productId: string) {
@@ -428,10 +433,10 @@ export async function validateVariantCartStock(items: CartVariantItem[]) {
   const variantIds = Array.from(
     new Set(variantItems.map((item) => String(item.variantId))),
   );
-  const variants = await prisma.$queryRaw<ProductVariantRow[]>`
-    SELECT * FROM "ProductVariant"
-    WHERE "id" IN (${Prisma.join(variantIds)})
-  `;
+  const variants = await prisma.productVariant.findMany({
+    where: { id: { in: variantIds } },
+    select: checkoutVariantSelect,
+  });
 
   for (const item of variantItems) {
     const variant = variants.find((entry) => entry.id === item.variantId);

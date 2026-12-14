@@ -1,0 +1,11 @@
+import { beforeEach, expect, it, vi } from 'vitest';
+const m=vi.hoisted(()=>({find:vi.fn(),ddl:vi.fn()}));
+vi.mock('@/lib/prisma',()=>({prisma:{productVariant:{findMany:m.find},$executeRawUnsafe:m.ddl}}));
+import { getVariantsForProducts, validateVariantCartStock } from '@/lib/variants';
+const row={id:'navy-m',productId:'product',sizeLabel:'M',numericSize:'32',color:'Navy',stockQuantity:3};
+beforeEach(()=>{vi.clearAllMocks();m.ddl.mockResolvedValue(0);m.find.mockResolvedValue([row]);});
+it('passes product IDs to the ORM as literal values with stable ordering',async()=>{expect(await getVariantsForProducts(['product'])).toEqual([row]);expect(m.find.mock.calls[0][0]).toMatchObject({where:{productId:{in:['product']}},orderBy:[{numericSize:'asc'},{sizeLabel:'asc'},{color:'asc'}]});});
+it('validates the actual variant lookup and keeps stock checks',async()=>{expect(await validateVariantCartStock([{id:'product:navy-m',productId:'product',variantId:'navy-m',quantity:1}])).toEqual({ok:true});expect(m.find.mock.calls[0][0].where).toEqual({id:{in:['navy-m']}});expect((await validateVariantCartStock([{id:'product',variantId:'navy-m',quantity:4}])).ok).toBe(false);});
+it('does not turn SQL-shaped IDs into query fragments',async()=>{const id="x') OR 1=1 --";await getVariantsForProducts([id]);expect(m.find.mock.calls[0][0].where).toEqual({productId:{in:[id]}});});
+it('rejects a variant belonging to another product',async()=>expect((await validateVariantCartStock([{id:'other',variantId:'navy-m',quantity:1}])).ok).toBe(false));
+it('does not read rows for an empty product list',async()=>{expect(await getVariantsForProducts([])).toEqual([]);expect(m.find).not.toHaveBeenCalled();expect(m.ddl).not.toHaveBeenCalled();});

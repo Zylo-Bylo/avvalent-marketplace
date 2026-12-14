@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import Navbar from '@/components/navbar/Navbar';
 import FileUploadField from '@/components/forms/FileUploadField';
+import CustomerReturnQuote from '@/components/orders/CustomerReturnQuote';
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import { buildUpiPaymentUri, qrCodeUrl } from '@/lib/upi';
 
@@ -31,6 +32,7 @@ type OrderItem = {
 
 type Order = {
   id: string;
+  commercialSnapshot?: { lines?: Array<{ quantity: number }> } | null;
   totalAmount: number;
   status: string;
   paymentMethod: string;
@@ -1209,6 +1211,14 @@ export default function OrderPage() {
                 </section>
               )}
 
+              {order.status === 'DELIVERED' && (
+                <CustomerReturnQuote
+                  key={order.id}
+                  orderId={order.id}
+                  quantities={Array.isArray(order.commercialSnapshot?.lines)
+                    ? order.commercialSnapshot.lines.map((line) => line?.quantity) : []}
+                />
+              )}
               <section className="rounded-xl border border-gray-200 p-5">
                 <h2 className="font-semibold text-slate-900">Return / Refund</h2>
                 {returnRequest ? (

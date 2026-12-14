@@ -1,3 +1,4 @@
+import {quotePreviewWriteBlock} from '@/lib/quote-preview-http';
 import { NextResponse } from 'next/server';
 import {
   createReturnId,
@@ -33,9 +34,11 @@ async function getUserId() {
   return session?.userId || null;
 }
 
-async function getExistingRequest(orderId: string) {
-  await ensureReturnRefundTable();
-  await ensureTrustTables();
+async function getExistingRequest(orderId: string, initializeSchema = true) {
+  if (initializeSchema) {
+    await ensureReturnRefundTable();
+    await ensureTrustTables();
+  }
 
   const rows = await prisma.$queryRaw<ReturnRequestRow[]>`
     SELECT * FROM "ReturnRefundRequest"
@@ -65,13 +68,23 @@ export async function GET(
     return NextResponse.json({ error: 'Order not found' }, { status: 404 });
   }
 
-  return NextResponse.json({ request: await getExistingRequest(id) });
+  try {
+    return NextResponse.json({ request: await getExistingRequest(id, false) });
+  } catch (error) {
+    const code = (error as { code?: string; meta?: { code?: string } })?.meta?.code
+      ?? (error as { code?: string })?.code;
+    if (code === '42P01' || code === '42703') {
+      return NextResponse.json({ error: 'Return schema migration required', code: 'RETURN_SCHEMA_MIGRATION_REQUIRED' }, { status: 503 });
+    }
+    return NextResponse.json({ error: 'Return details unavailable' }, { status: 500 });
+  }
 }
 
 export async function POST(
   request: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
+  const previewBlocked=quotePreviewWriteBlock(); if(previewBlocked)return previewBlocked;
   const userId = await getUserId();
   if (!userId) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });

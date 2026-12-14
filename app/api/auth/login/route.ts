@@ -1,3 +1,5 @@
+import {quotePreviewRequestBlock} from '@/lib/quote-preview-http';
+import {readQuotePreviewConfig} from '@/lib/quote-preview-policy';
 import { NextRequest, NextResponse } from 'next/server';
 import { verifyPassword, signToken } from '@/lib/auth';
 import { sendOtpEmail } from '@/lib/email';
@@ -21,7 +23,10 @@ const shouldPersistLoginSecurity =
   DATABASE_URL.length > 0 && !DATABASE_URL.startsWith('file:');
 
 export async function POST(request: NextRequest) {
+  const previewBlocked=quotePreviewRequestBlock(request);if(previewBlocked)return previewBlocked;
+  const preview=readQuotePreviewConfig();
   const body = await request.json();
+  if(preview&&(!preview.allowLogin||typeof body.email!=='string'||!preview.emails.includes(body.email.trim().toLowerCase())))return NextResponse.json({error:'QUOTE_PREVIEW_ACCOUNT_REJECTED'},{status:403});
   const { email, password, expectedRole } = body;
 
   if (!email || !password) {
@@ -69,6 +74,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'Invalid credentials' }, { status: 401 });
   }
 
+  if(preview&&(!user.emailVerified||user.role!=='CUSTOMER'))return NextResponse.json({error:'QUOTE_PREVIEW_ACCOUNT_REJECTED'},{status:403});
   if (user.lockedUntil && user.lockedUntil > new Date()) {
     return NextResponse.json(
       { error: `Account locked. Try again after ${user.lockedUntil.toLocaleString()}.` },

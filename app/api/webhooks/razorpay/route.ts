@@ -1,3 +1,4 @@
+import {quotePreviewWriteBlock} from '@/lib/quote-preview-http';
 import crypto from 'crypto';
 import { NextResponse } from 'next/server';
 import { notifyOrderPlaced } from '@/lib/order-notifications';
@@ -6,6 +7,7 @@ import { prisma } from '@/lib/prisma';
 export const runtime = 'nodejs';
 
 export async function POST(request: Request) {
+  const previewBlocked=quotePreviewWriteBlock(); if(previewBlocked)return previewBlocked;
   const razorpayWebhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET;
   if (!razorpayWebhookSecret) {
     return NextResponse.json({ error: 'Razorpay webhook secret not configured' }, { status: 500 });

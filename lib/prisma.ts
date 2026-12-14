@@ -5,7 +5,10 @@ import { PrismaPg } from '@prisma/adapter-pg';
 import { Pool } from 'pg';
 import { getPostgresPoolConfig } from '@/lib/database-pool-config';
 
-dotenv.config({ path: '.env.local' });
+import { quotePreviewRequested, readQuotePreviewConfig } from './quote-preview-policy';
+import { createQuotePool } from './quote-preview-db';
+const preview = quotePreviewRequested();
+if (!preview) dotenv.config({ path: '.env.local' });
 
 const DEFAULT_SQLITE_URL = 'file:./dev.db';
 
@@ -14,6 +17,8 @@ const databaseUrl = process.env.DATABASE_URL ?? DEFAULT_SQLITE_URL;
 declare global {
   var prisma: PrismaClient | undefined;
   var prismaPgPool: Pool | undefined;
+  var quotePreviewPrisma: PrismaClient | undefined;
+  var quotePreviewDatabaseValue: string | undefined;
 }
 
 const isPostgres =
@@ -56,6 +61,10 @@ function getOrCreateSqliteClient() {
   return client;
 }
 
-export const prisma = isPostgres
-  ? getOrCreatePostgresClient()
-  : getOrCreateSqliteClient();
+function getQuotePreviewClient() {
+  const config = readQuotePreviewConfig()!;
+  if(global.quotePreviewPrisma && global.quotePreviewDatabaseValue !== process.env.DATABASE_URL) throw new Error('QUOTE_PREVIEW_DATABASE_CONFIG_CHANGED');
+  if(!global.quotePreviewPrisma) {global.quotePreviewPrisma = new PrismaClient({adapter:new PrismaPg(createQuotePool(config),{disposeExternalPool:true})});global.quotePreviewDatabaseValue=process.env.DATABASE_URL;}
+  return global.quotePreviewPrisma;
+}
+export const prisma = preview ? getQuotePreviewClient() : isPostgres ? getOrCreatePostgresClient() : getOrCreateSqliteClient();

@@ -8,6 +8,9 @@ import { useEffect, useMemo, useState } from "react";
 import Navbar from "@/components/navbar/Navbar";
 import ProductImageGallery from "@/components/products/ProductImageGallery";
 import SmartSizeFinder from "@/components/products/SmartSizeFinder";
+import SavedWaistSizeFinder from "@/components/products/SavedWaistSizeFinder";
+import { isMensBottomWear, readSavedWaistChart } from "@/lib/smart-size-finder";
+import { getDisplayDiscountPercent } from "@/lib/display-discount";
 import type { CategorySizeGuide } from "@/lib/category-size-guide";
 import type { ProductRecommendationGroups } from "@/lib/product-recommendations";
 import { useCartStore } from "@/store/cart-store";
@@ -703,10 +706,7 @@ export default function ProductDetailsClient({
   const wishlistActive = product ? isInWishlist(product.id) : false;
   const currentPrice = Number(selectedVariant?.price || product?.price || 0);
   const currentMrp = Number(selectedVariant?.mrp || product?.mrp || 0);
-  const currentDiscount =
-    currentMrp > currentPrice
-      ? Math.round(((currentMrp - currentPrice) / currentMrp) * 100)
-      : Number(product?.discountPercent || 0);
+  const currentDiscount = getDisplayDiscountPercent(currentPrice, currentMrp);
   const currentHasDeal = Boolean(currentMrp && currentMrp > currentPrice);
   const reviewCount = product?._count?.reviews || getSellerMetric(product?.id || "product", 12, 180);
   const hasConfiguredSizeGuide = Boolean(initialSizeGuide?.fields?.length && initialSizeGuide.rows.length);
@@ -867,7 +867,7 @@ export default function ProductDetailsClient({
         category: categoryName,
         price: Number(selectedVariant?.price || product.price),
         mrp: selectedVariant?.mrp || product.mrp || undefined,
-        discountPercent: product.discountPercent || undefined,
+        discountPercent: currentDiscount,
         shippingCharge: product.shippingCharge || undefined,
         image: images[0],
       });
@@ -1084,6 +1084,7 @@ export default function ProductDetailsClient({
                             selectSize(option.label);
                           }}
                           disabled={!option.available}
+                          aria-pressed={Boolean(isSelected)}
                           className={`min-w-11 rounded-lg border px-3 py-2 text-sm font-medium leading-tight shadow-[0_1px_0_rgba(31,27,22,0.03)] transition ${
                             !option.available
                               ? "cursor-not-allowed border-[#eadfce] bg-stone-100 text-stone-400"
@@ -1102,14 +1103,21 @@ export default function ProductDetailsClient({
                       Select a size or option before ordering this product.
                     </p>
                   )}
+                  {isMensBottomWear(product.category?.name, product.subcategory?.name) && <SavedWaistSizeFinder
+                    rows={readSavedWaistChart(parsedDescription.details["Brand size mapping"])}
+                    variants={variants} color={selectedColor}
+                    onShowGuide={() => { document.getElementById('saved-waist-size-guide')?.scrollIntoView({block:'center'}); }}
+                    onChooseVariant={id => { const variant=variants.find(v=>v.id===id); if(!variant || variant.stockQuantity<=0 || (String(variant.color||'Default').trim()||'Default')!==selectedColor)return;setSelectedVariantId(id);selectSize(getVariantSizeLabel(variant, fallbackVariantSize)); }} />}
+                  <div id="saved-waist-size-guide">
                   <SmartSizeFinder
-                    sizeGuide={initialSizeGuide}
+                    sizeGuide={isMensBottomWear(product.category?.name, product.subcategory?.name) && initialSizeGuide ? {...initialSizeGuide, smartSizeFinder: {...initialSizeGuide.smartSizeFinder, enabled:false}} : initialSizeGuide}
                     sizeOptions={sizeOptions.map((option) => ({
                       label: option.label,
                       available: option.available,
                     }))}
                     onSelectSize={selectSize}
                   />
+                  </div>
                 </div>
               )}
 

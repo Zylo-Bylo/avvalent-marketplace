@@ -1,0 +1,11 @@
+import { beforeEach, expect, it, vi } from 'vitest';
+import { NextRequest, NextResponse } from 'next/server';
+const m=vi.hoisted(()=>({auth:vi.fn(),orders:vi.fn(),count:vi.fn(),summary:vi.fn(),snapshot:vi.fn(),ensure:vi.fn()}));
+vi.mock('@/lib/admin-auth',()=>({requireAdminApiUser:m.auth}));
+vi.mock('@/lib/prisma',()=>({prisma:{order:{findMany:m.orders,count:m.count,groupBy:m.summary}}}));
+vi.mock('@/lib/trust',()=>({getOrderTrustSnapshot:m.snapshot,ensureTrustTables:m.ensure}));
+import { GET } from '@/app/api/admin/orders/route';
+const get=()=>GET(new NextRequest('http://127.0.0.1/api/admin/orders'));
+beforeEach(()=>{vi.resetAllMocks();m.auth.mockResolvedValue({user:{userId:'synthetic-admin'},response:null});m.orders.mockResolvedValue([{id:'synthetic-order',items:[]}]);m.count.mockResolvedValue(1);m.summary.mockResolvedValue([{status:'PENDING',_count:{_all:1},_sum:{totalAmount:290}}]);m.snapshot.mockResolvedValue({deliveryOtp:{verified:false,attempts:0}});});
+it('reads trust without schema initialization and returns orders',async()=>{const r=await get();expect(r.status).toBe(200);expect((await r.json()).orders[0].id).toBe('synthetic-order');expect(m.ensure).not.toHaveBeenCalled();expect(m.snapshot).toHaveBeenCalledWith('synthetic-order',false);});
+it.each([401,403])('preserves the current authorization boundary (%s)',async status=>{m.auth.mockResolvedValue({user:null,response:NextResponse.json({error:'Denied'},{status})});expect((await get()).status).toBe(status);expect(m.orders).not.toHaveBeenCalled();expect(m.snapshot).not.toHaveBeenCalled();expect(m.ensure).not.toHaveBeenCalled();});

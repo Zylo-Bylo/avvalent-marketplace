@@ -268,8 +268,8 @@ export type TrustSnapshot = {
   riskAssessment: Record<string, unknown> | null;
 };
 
-export async function getOrderTrustSnapshot(orderId: string): Promise<TrustSnapshot> {
-  await ensureTrustTables();
+export async function getOrderTrustSnapshot(orderId: string, initializeSchema = true): Promise<TrustSnapshot> {
+  if (initializeSchema) await ensureTrustTables();
 
   const [verificationRows, dispatchImages, deliveryOtpRows, openBoxRows, returnRows] =
     await Promise.all([

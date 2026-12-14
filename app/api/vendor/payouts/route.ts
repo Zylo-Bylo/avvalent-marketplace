@@ -1,3 +1,4 @@
+import {quotePreviewWriteBlock} from '@/lib/quote-preview-http';
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { getAuthSession } from '@/lib/session-cookies';
@@ -43,6 +44,7 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
+  const previewBlocked=quotePreviewWriteBlock(); if(previewBlocked)return previewBlocked;
   try {
     const result = await getVendor();
     if ('error' in result) {

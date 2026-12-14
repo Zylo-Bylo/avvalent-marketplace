@@ -1,0 +1,15 @@
+import {afterEach,beforeEach,expect,it,vi} from 'vitest';
+const m=vi.hoisted(()=>({preview:true,config:vi.fn(),dotenv:vi.fn(),client:vi.fn(),pool:vi.fn()}));
+vi.mock('dotenv',()=>({default:{config:m.dotenv}}));
+vi.mock('@prisma/client',()=>({PrismaClient:class{constructor(options:unknown){m.client(options);}}}));
+vi.mock('@prisma/adapter-pg',()=>({PrismaPg:class{constructor(..._args:unknown[]){}}}));
+vi.mock('@prisma/adapter-better-sqlite3',()=>({PrismaBetterSqlite3:class{constructor(..._args:unknown[]){}}}));
+vi.mock('@/lib/quote-preview-policy',()=>({quotePreviewRequested:()=>m.preview,readQuotePreviewConfig:m.config}));
+vi.mock('@/lib/quote-preview-db',()=>({createQuotePool:m.pool}));
+const clear=()=>{delete (global as any).prisma;delete (global as any).quotePreviewPrisma;delete (global as any).quotePreviewDatabaseValue;};
+beforeEach(()=>{vi.resetAllMocks();vi.resetModules();clear();m.preview=true;m.config.mockReturnValue({role:'synthetic'});m.pool.mockReturnValue({});vi.stubEnv('NODE_ENV','production');vi.stubEnv('DATABASE_URL','SYNTHETIC_EXPLICIT_ONLY');});
+afterEach(()=>{clear();vi.unstubAllEnvs();});
+it('never reads dotenv when Preview admission fails',async()=>{m.config.mockImplementation(()=>{throw Error('CONFIG_REQUIRED');});await expect(import('@/lib/prisma')).rejects.toThrow('CONFIG_REQUIRED');expect(m.dotenv).not.toHaveBeenCalled();expect(m.pool).not.toHaveBeenCalled();});
+it('shares one Preview client/pool across production route-module reloads',async()=>{const first=await import('@/lib/prisma');vi.resetModules();const second=await import('@/lib/prisma');expect(second.prisma).toBe(first.prisma);expect(m.client).toHaveBeenCalledTimes(1);expect(m.pool).toHaveBeenCalledTimes(1);expect(m.dotenv).not.toHaveBeenCalled();});
+it('rejects changed database config rather than reusing a cached Preview client',async()=>{await import('@/lib/prisma');vi.stubEnv('DATABASE_URL','CHANGED_SYNTHETIC_ONLY');vi.resetModules();await expect(import('@/lib/prisma')).rejects.toThrow('QUOTE_PREVIEW_DATABASE_CONFIG_CHANGED');expect(m.client).toHaveBeenCalledTimes(1);expect(m.dotenv).not.toHaveBeenCalled();});
+it('preserves ordinary app dotenv configuration and adapter path',async()=>{m.preview=false;vi.stubEnv('DATABASE_URL','file:./never-opened.db');await import('@/lib/prisma');expect(m.dotenv).toHaveBeenCalledWith({path:'.env.local'});expect(m.client).toHaveBeenCalledTimes(1);expect(m.pool).not.toHaveBeenCalled();});

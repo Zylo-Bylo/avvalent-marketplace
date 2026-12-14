@@ -1,3 +1,4 @@
+import {quotePreviewWriteBlock} from '@/lib/quote-preview-http';
 import Stripe from 'stripe';
 import { NextResponse } from 'next/server';
 import { notifyOrderPlaced } from '@/lib/order-notifications';
@@ -6,6 +7,7 @@ import { prisma } from '@/lib/prisma';
 export const runtime = 'nodejs';
 
 export async function POST(request: Request) {
+  const previewBlocked=quotePreviewWriteBlock(); if(previewBlocked)return previewBlocked;
   const stripeWebhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
   if (!stripeWebhookSecret) {
     return NextResponse.json({ error: 'Stripe webhook secret not configured' }, { status: 500 });

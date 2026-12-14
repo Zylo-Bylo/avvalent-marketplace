@@ -1,0 +1,13 @@
+import { beforeEach, expect, it, vi } from 'vitest';
+const m=vi.hoisted(()=>({session:vi.fn(),order:vi.fn(),read:vi.fn(),bootstrap:vi.fn()}));
+vi.mock('@/lib/session-cookies',()=>({getAuthSession:m.session}));
+vi.mock('@/lib/prisma',()=>({prisma:{order:{findUnique:m.order},$queryRaw:m.read}}));
+vi.mock('@/lib/returns',()=>({createReturnId:vi.fn(),ensureReturnRefundTable:m.bootstrap}));
+vi.mock('@/lib/trust',()=>({ALLOWED_RETURN_REASONS:[],calculateReturnRisk:vi.fn(),ensureTrustTables:m.bootstrap,getOrderTrustSnapshot:vi.fn(),isAllowedReturnReason:vi.fn(),createTrustId:vi.fn()}));
+import { GET } from '@/app/api/orders/[id]/return-request/route';
+const get=()=>GET(new Request('http://127.0.0.1/api/orders/test/return-request'),{params:Promise.resolve({id:'test'})});
+beforeEach(()=>{vi.resetAllMocks();m.session.mockResolvedValue({userId:'customer'});m.order.mockResolvedValue({id:'test',userId:'customer'});m.read.mockResolvedValue([]);});
+it('reads without schema bootstrap',async()=>{expect((await get()).status).toBe(200);expect(m.bootstrap).not.toHaveBeenCalled();expect(m.read).toHaveBeenCalledOnce();});
+it.each(['42P01','42703'])('requires explicit migration for %s',async code=>{m.read.mockRejectedValue({meta:{code},message:'PRIVATE'});const r=await get();expect(r.status).toBe(503);expect(await r.json()).toEqual({error:'Return schema migration required',code:'RETURN_SCHEMA_MIGRATION_REQUIRED'});expect(m.bootstrap).not.toHaveBeenCalled();});
+it('rejects other owners before read',async()=>{m.order.mockResolvedValue({id:'test',userId:'other'});expect((await get()).status).toBe(404);expect(m.read).not.toHaveBeenCalled();expect(m.bootstrap).not.toHaveBeenCalled();});
+it('redacts unknown failures',async()=>{m.read.mockRejectedValue(new Error('PRIVATE'));const r=await get();expect(r.status).toBe(500);expect(JSON.stringify(await r.json())).not.toContain('PRIVATE');});

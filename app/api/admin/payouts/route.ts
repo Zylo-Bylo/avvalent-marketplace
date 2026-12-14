@@ -1,3 +1,4 @@
+import {quotePreviewWriteBlock} from '@/lib/quote-preview-http';
 import { NextRequest, NextResponse } from 'next/server';
 import { randomUUID } from 'crypto';
 import { requireAdminApiUser } from '@/lib/admin-auth';
@@ -100,6 +101,7 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: Request) {
+  const previewBlocked=quotePreviewWriteBlock(); if(previewBlocked)return previewBlocked;
   const auth = await requireAdmin();
   if (auth.response) return auth.response;
   const adminId = auth.user.id;

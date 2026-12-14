@@ -650,6 +650,7 @@ model Order {
   vendor        Vendor?      @relation(fields: [vendorId], references: [id])
   vendorId      String?
   totalAmount   Float
+  commercialSnapshot Json?
   status        OrderStatus  @default(PENDING)
   paymentMethod PaymentMethod
   paymentId     String?
