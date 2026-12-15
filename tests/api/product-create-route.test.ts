@@ -12,11 +12,11 @@ const mocks = vi.hoisted(() => ({
   replaceProductVariants: vi.fn(),
 }));
 
-vi.mock('@/lib/prisma', () => ({ prisma: mocks.prisma }));
+vi.mock('@/lib/prisma', () => ({ prisma: {...mocks.prisma,$transaction:async(cb:(tx:unknown)=>unknown)=>cb({...mocks.prisma,$queryRaw:async()=>[],productVariant:{findMany:async()=>[],create:async()=>({id:'variant-1'})},inventory:{findUnique:async()=>null,create:async()=>({id:'inventory-1'})}})} }));
 vi.mock('@/lib/session-cookies', () => ({ getAuthSession: async () => ({ userId: 'vendor-user', role: 'VENDOR' }) }));
 vi.mock('@/lib/local-sqlite-auth', () => ({ shouldUseLocalSqliteAuth: () => false, getLocalVendorUser: vi.fn() }));
 vi.mock('@/lib/payouts', () => ({ getCommissionPercent: async () => 10 }));
-vi.mock('@/lib/inventory', () => ({ ensureProductInventory: mocks.ensureProductInventory }));
+vi.mock('@/lib/inventory', () => ({ getStockStatus:()=>'IN_STOCK',ensureProductInventory: mocks.ensureProductInventory }));
 vi.mock('@/lib/variants', () => ({ normalizeVariants: (rows: unknown[]) => rows, replaceProductVariants: mocks.replaceProductVariants }));
 
 import { POST } from '@/app/api/products/create/route';

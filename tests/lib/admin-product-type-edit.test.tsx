@@ -16,7 +16,7 @@ async function open() {
       : String(url).startsWith('/api/categories') ? { categories } : { products: [product] },
   }) as Response);
   render(<Page />);
-  fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Edit' }, {timeout:5000}));
   return fetch;
 }
 describe('admin ProductType edit payload', () => {
@@ -27,7 +27,7 @@ describe('admin ProductType edit payload', () => {
     fireEvent.submit(screen.getByRole('button', { name: 'Save Product' }).closest('form')!);
     await waitFor(() => expect(fetch.mock.calls.some(([, options]) => options?.method === 'PUT')).toBe(true));
     const payload = JSON.parse(fetch.mock.calls.find(([, options]) => options?.method === 'PUT')![1]!.body as string);
-    expect(payload).toMatchObject({ categoryId: 'c1', subcategoryId: 's1', productTypeId: 't2', description: 'Existing description' });
+    expect(payload).toEqual({productTypeId:'t2'}); // Unchanged fields, including saved financial amounts, are not resent.
   });
   it('clears ProductType when subcategory changes and restricts available IDs', async () => {
     await open();

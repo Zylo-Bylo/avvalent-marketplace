@@ -1,4 +1,5 @@
 import { createClient } from '@supabase/supabase-js';
+import { guardedProviderFetch } from './preview-request';
 
 export const UPLOAD_BUCKET =
   process.env.SUPABASE_STORAGE_BUCKET || 'zylo-buylo-uploads';
@@ -26,7 +27,10 @@ export function getUploadClient() {
   return createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY, {
     auth: {
       persistSession: false,
+      autoRefreshToken: false,
+      detectSessionInUrl: false,
     },
+    global: { fetch: guardedProviderFetch },
   });
 }
 

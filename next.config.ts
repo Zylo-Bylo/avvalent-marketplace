@@ -23,7 +23,7 @@ const nextConfig: NextConfig = {
     ],
   },
   async headers() {
-    return [
+    const routes = [
       {
         source: "/:path*",
         headers: [
@@ -91,6 +91,11 @@ const nextConfig: NextConfig = {
         ],
       },
     ];
+    // Dev chunk URLs are stable: immutable caching hides local fixes on reload.
+    // Production content-hashed assets keep their existing caching policy.
+    return process.env.NODE_ENV === 'development'
+      ? routes.filter(route => route.source !== '/_next/static/:path*')
+      : routes;
   },
   turbopack: {
     root: join(__dirname),

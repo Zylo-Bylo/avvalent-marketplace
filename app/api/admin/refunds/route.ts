@@ -1,15 +1,17 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAdminApiUser } from '@/lib/admin-auth';
-import { ensureReturnRefundTable } from '@/lib/returns';
+import { returnFailure } from '@/lib/returns';
 import { prisma } from '@/lib/prisma';
+
+import {vendorAmountView} from '@/lib/saved-vendor-amount';
 
 export const runtime = 'nodejs';
 
 export async function GET(request: NextRequest) {
+ try {
   const auth = await requireAdminApiUser();
   if (auth.response) return auth.response;
 
-  await ensureReturnRefundTable();
 
   const { searchParams } = new URL(request.url);
   const status = searchParams.get('status') || '';
@@ -50,7 +52,9 @@ export async function GET(request: NextRequest) {
 
   const requests = filteredRows.map((row) => ({
     ...row,
+    providerRefundStatus: 'NOT_VERIFIED',
     order: orders.find((order) => order.id === row.orderId) || null,
+    ...vendorAmountView(orders.find(order=>order.id===row.orderId)),
   }));
 
   const summary = refundRows.reduce<Record<string, number>>((result, row) => {
@@ -58,5 +62,6 @@ export async function GET(request: NextRequest) {
     return result;
   }, {});
 
-  return NextResponse.json({ requests, summary });
+  return NextResponse.json({ requests, summary },{headers:{'Cache-Control':'private, no-store'}});
+ } catch(error){const f=returnFailure(error);return NextResponse.json(f.body,{status:f.status});}
 }

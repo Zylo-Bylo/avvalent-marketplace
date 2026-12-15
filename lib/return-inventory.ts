@@ -97,8 +97,7 @@ async function loadDisposition(
   dispositionId: string,
   lock: boolean,
 ) {
-  const lockClause = lock && isPostgresRuntime() ? Prisma.sql`FOR UPDATE OF disposition` : Prisma.empty;
-  const rows = await db.$queryRaw<AuthoritativeDispositionRow[]>(Prisma.sql`
+  const query = (locked: boolean) => locked ? Prisma.sql`
     SELECT
       disposition."id" AS "dispositionId",
       disposition."disposition",
@@ -147,8 +146,28 @@ async function loadDisposition(
     JOIN "Inventory" inventory ON inventory."productId" = item."productId"
     LEFT JOIN "ReturnRefundRequest" refund ON refund."id" = receipt."returnRequestId"
     WHERE disposition."id" = ${dispositionId}
-    ${lockClause}
-  `);
+    FOR UPDATE OF disposition
+  ` : Prisma.sql`
+    SELECT disposition."id" AS "dispositionId", disposition."disposition", disposition."quantity", disposition."processedAt", disposition."processedByUserId", disposition."stockMovementId",
+      item."id" AS "receiptItemId", item."orderedQuantity", item."receivedQuantity", item."productId", item."variantId", item."restorationWarehouseId",
+      receipt."status" AS "receiptStatus", receipt."returnRequestId", receipt."orderId", orders."status" AS "orderStatus",
+      order_item."orderId" AS "orderItemOrderId", order_item."productId" AS "orderItemProductId", order_item."variantId" AS "orderItemVariantId",
+      product."vendorId" AS "productVendorId", variant."productId" AS "variantProductId", warehouse."vendorId" AS "warehouseVendorId", warehouse."isActive" AS "warehouseIsActive", warehouse."status" AS "warehouseStatus",
+      refund."status" AS "refundStatus", inventory."id" AS "inventoryId", inventory."vendorId" AS "inventoryVendorId", inventory."warehouseId" AS "inventoryWarehouseId",
+      inventory."currentStock", inventory."reservedStock", inventory."damagedStock", inventory."availableStock", inventory."lowStockThreshold", inventory."criticalStockThreshold", inventory."allowBackorder", inventory."isPreOrder"
+    FROM "ReturnStockDisposition" disposition
+    JOIN "ReturnReceiptItem" item ON item."id" = disposition."receiptItemId"
+    JOIN "ReturnReceipt" receipt ON receipt."id" = item."receiptId"
+    JOIN "Order" orders ON orders."id" = receipt."orderId"
+    JOIN "OrderItem" order_item ON order_item."id" = item."orderItemId"
+    JOIN "Product" product ON product."id" = item."productId"
+    LEFT JOIN "ProductVariant" variant ON variant."id" = item."variantId"
+    JOIN "VendorWarehouse" warehouse ON warehouse."id" = item."restorationWarehouseId"
+    JOIN "Inventory" inventory ON inventory."productId" = item."productId"
+    LEFT JOIN "ReturnRefundRequest" refund ON refund."id" = receipt."returnRequestId"
+    WHERE disposition."id" = ${dispositionId}
+  `;
+  const rows = await db.$queryRaw<AuthoritativeDispositionRow[]>(query(lock && isPostgresRuntime()));
   return rows[0] ?? null;
 }
 
@@ -202,7 +221,7 @@ async function processWithClient(
   db: ReturnInventoryDbClient,
   input: Omit<ProcessReturnStockDispositionInput, 'db'>,
 ): Promise<ProcessReturnStockDispositionResult> {
-  const row = await loadDisposition(db, input.dispositionId, true);
+  let row = await loadDisposition(db, input.dispositionId, true);
   if (!row) throw new Error('Return stock disposition not found.');
 
   if (row.processedAt || row.stockMovementId) {
@@ -214,6 +233,21 @@ async function processWithClient(
     };
   }
 
+  assertEligible(row);
+
+  // Share the same Order -> Inventory -> Variant lock order as payment and
+  // generic restoration. Re-read after waiting: the first joined snapshot may
+  // predate a different disposition's committed stock update.
+  if (isPostgresRuntime()) {
+    await db.$queryRaw(Prisma.sql`SELECT "id" FROM "Order" WHERE "id"=${row.orderId} FOR UPDATE`);
+    await db.$queryRaw(Prisma.sql`SELECT "id" FROM "Inventory" WHERE "id"=${row.inventoryId} FOR UPDATE`);
+    if(row.variantId)await db.$queryRaw(Prisma.sql`SELECT "id" FROM "ProductVariant" WHERE "id"=${row.variantId} FOR UPDATE`);
+  } else {
+    await db.$executeRaw(Prisma.sql`UPDATE "Order" SET "id"="id" WHERE 1=0`);
+  }
+  row = await loadDisposition(db, input.dispositionId, false);
+  if(!row)throw new Error('Return stock disposition not found.');
+  if(row.processedAt || row.stockMovementId)return {dispositionId:row.dispositionId,disposition:row.disposition,stockMovementId:row.stockMovementId,status:'ALREADY_PROCESSED'};
   assertEligible(row);
 
   const dispositionRows = await db.$queryRaw<DispositionQuantityRow[]>(Prisma.sql`
@@ -245,6 +279,25 @@ async function processWithClient(
   }
 
   const quantity = asInteger(row.quantity);
+  // A received/QC record is not evidence that a sale committed. Consume only
+  // the matching order/product/variant's still-unrestored sale units.
+  const sales = await db.$queryRaw<Array<{id:string;quantity:number;restored:number}>>(Prisma.sql`
+    SELECT sale."id", sale."quantity", COALESCE((SELECT SUM(r."quantity") FROM "StockRestoreEvidence" r WHERE r."saleEvidenceId"=sale."id"),0) AS "restored"
+    FROM "StockSaleEvidence" sale JOIN "StockMovement" movement ON movement."id"=sale."saleMovementId"
+    WHERE sale."orderId"=${row.orderId} AND sale."productId"=${row.productId} AND sale."variantKey"=${row.variantId || ''}
+      AND movement."orderId"=sale."orderId" AND movement."productId"=sale."productId" AND movement."type"='ORDER_PLACED'
+      AND movement."oldStock"-movement."newStock"=movement."quantity"
+      AND movement."quantity"=(SELECT SUM(s."quantity") FROM "StockSaleEvidence" s WHERE s."saleMovementId"=movement."id")
+  `);
+  if(sales.length!==1 || !Number.isSafeInteger(Number(sales[0].quantity)) || !Number.isSafeInteger(Number(sales[0].restored)) || Number(sales[0].restored)<0 || Number(sales[0].quantity)-Number(sales[0].restored)<quantity)throw new Error('Committed un-restored sale evidence is missing or insufficient; reconciliation required.');
+  const legacy = await db.$queryRaw<Array<{id:string}>>(Prisma.sql`
+    SELECT movement."id" FROM "StockMovement" movement
+    WHERE movement."orderId"=${row.orderId} AND movement."productId"=${row.productId}
+      AND movement."type" IN ('ORDER_RETURNED','ORDER_CANCELLED','DAMAGED_STOCK')
+      AND NOT EXISTS (SELECT 1 FROM "StockRestoreEvidence" evidence WHERE evidence."restoreMovementId"=movement."id")
+    LIMIT 1
+  `);
+  if(legacy.length)throw new Error('Historical restoration evidence requires reconciliation.');
   const oldStock = asInteger(row.currentStock);
   const oldDamagedStock = asInteger(row.damagedStock);
   const nextStock = oldStock + quantity;
@@ -275,6 +328,10 @@ async function processWithClient(
   `);
 
   await db.$executeRaw(Prisma.sql`
+    INSERT INTO "StockRestoreEvidence" ("id","saleEvidenceId","restoreMovementId","quantity")
+    VALUES (${randomUUID()},${sales[0].id},${movementId},${quantity})
+  `);
+  await db.$executeRaw(Prisma.sql`
     UPDATE "Inventory"
     SET
       "warehouseId" = ${row.restorationWarehouseId},
@@ -286,6 +343,8 @@ async function processWithClient(
       "updatedAt" = CURRENT_TIMESTAMP
     WHERE "id" = ${row.inventoryId}
   `);
+
+  await db.$executeRaw(Prisma.sql`UPDATE "Product" SET "inventory"=${nextStock} WHERE "id"=${row.productId}`);
 
   if (row.disposition === 'RESELLABLE' && row.variantId) {
     await db.$executeRaw(Prisma.sql`

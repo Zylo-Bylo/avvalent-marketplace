@@ -3,6 +3,8 @@ import { cookies } from 'next/headers';
 import { verifyToken } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
 import { getOrderTrustSnapshot, ensureTrustTables } from '@/lib/trust';
+import { isGuardedPreview } from '@/lib/preview-policy';
+import { assertPreviewDataAccess } from '@/lib/preview-request';
 
 async function getApprovedVendor(userId: string) {
   const vendor = await prisma.vendor.findUnique({
@@ -48,7 +50,10 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: result.error }, { status: result.status });
     }
 
-    await ensureTrustTables();
+    const readOnlyPreview = isGuardedPreview(process.env) && await assertPreviewDataAccess() === 'read-only';
+    // The admitted Preview can read existing orders, but cannot bootstrap trust
+    // schema or query raw trust tables. State that limitation without inventing proof.
+    if (!readOnlyPreview) await ensureTrustTables();
 
     const orders = await prisma.order.findMany({
       where: { vendorId: result.vendor.id },
@@ -82,7 +87,8 @@ export async function GET(request: NextRequest) {
     const ordersWithTrust = await Promise.all(
       orders.map(async (order) => ({
         ...order,
-        trust: await getOrderTrustSnapshot(order.id),
+        trust: readOnlyPreview ? null : await getOrderTrustSnapshot(order.id),
+        ...(readOnlyPreview ? { trustDataStatus: 'UNAVAILABLE_IN_READ_ONLY_PREVIEW' } : {}),
       })),
     );
 
@@ -90,6 +96,7 @@ export async function GET(request: NextRequest) {
       orders: ordersWithTrust,
       total,
       hasMore: offset + limit < total,
+      ...(readOnlyPreview ? { trustDataStatus: 'UNAVAILABLE_IN_READ_ONLY_PREVIEW' } : {}),
     });
   } catch (error) {
     console.error('Vendor orders fetch error:', error);

@@ -1,5 +1,8 @@
+import type {Prisma} from '@prisma/client';
+import {savedVendorAmount} from './saved-vendor-amount';
 import { randomUUID } from 'crypto';
 import { prisma } from '@/lib/prisma';
+import { readCommercialSnapshot } from '@/lib/commercial-policy';
 
 export const MINIMUM_PAYOUT_AMOUNT = 500;
 export const RETURN_WINDOW_DAYS = 7;
@@ -319,10 +322,10 @@ export async function createLedgerEntry(input: {
   return id;
 }
 
-export async function rebuildVendorWallet(vendorId: string) {
-  await ensureVendorWallet(vendorId);
+export async function rebuildVendorWallet(vendorId: string, context?:Prisma.TransactionClient) {
+  const db=context??prisma;
 
-  const orderRows = await prisma.order.findMany({
+  const orderRows = await db.order.findMany({
     where: {
       vendorId,
       status: { in: ['PAID', 'SHIPPED', 'DELIVERED'] },
@@ -330,13 +333,15 @@ export async function rebuildVendorWallet(vendorId: string) {
     include: { items: true },
   });
 
-  const ledger = await prisma.$queryRaw<LedgerRow[]>`
+  for(const order of orderRows)savedVendorAmount(order.items);
+  if(!context)await ensureVendorWallet(vendorId);
+  const ledger = await db.$queryRaw<LedgerRow[]>`
     SELECT * FROM "VendorLedger" WHERE "vendorId" = ${vendorId}
   `;
-  const payouts = await prisma.$queryRaw<PayoutRow[]>`
+  const payouts = await db.$queryRaw<PayoutRow[]>`
     SELECT * FROM "VendorPayout" WHERE "vendorId" = ${vendorId}
   `;
-  const refunds = await prisma.$queryRaw<{ refundAmount: number }[]>`
+  const refunds = await db.$queryRaw<{ refundAmount: number }[]>`
     SELECT "refundAmount" FROM "RefundAdjustment" WHERE "vendorId" = ${vendorId}
   `;
 
@@ -352,7 +357,7 @@ export async function rebuildVendorWallet(vendorId: string) {
               numberValue(item.platformCommissionAmount) * quantity,
             payout:
               itemResult.payout +
-              numberValue(item.vendorPayout || item.vendorPrice || item.price) * quantity,
+              savedVendorAmount([item]),
           };
         },
         { grossSales: 0, commission: 0, payout: 0 },
@@ -396,7 +401,7 @@ export async function rebuildVendorWallet(vendorId: string) {
   );
   const availableBalance = Math.max(0, availableCredits - debits - heldBalance);
 
-  await prisma.$executeRaw`
+  await db.$executeRaw`
     UPDATE "VendorWallet"
     SET
       "grossSales" = ${orderTotals.grossSales},
@@ -409,11 +414,11 @@ export async function rebuildVendorWallet(vendorId: string) {
     WHERE "vendorId" = ${vendorId}
   `;
 
-  return getVendorWallet(vendorId);
+  if(!context)return getVendorWallet(vendorId);
+  return (await db.$queryRaw<Array<Record<string,unknown>>>`SELECT * FROM "VendorWallet" WHERE "vendorId"=${vendorId} LIMIT 1`)[0];
 }
 
 export async function syncDeliveredOrderForPayout(orderId: string) {
-  await ensurePayoutTables();
   const order = await prisma.order.findUnique({
     where: { id: orderId },
     include: {
@@ -425,13 +430,14 @@ export async function syncDeliveredOrderForPayout(orderId: string) {
     return null;
   }
 
-  const amount = order.items.reduce((sum, item) => {
-    return (
-      sum +
-      numberValue(item.vendorPayout || item.vendorPrice || item.price) *
-        numberValue(item.quantity)
-    );
-  }, 0);
+  const goodsAmount = savedVendorAmount(order.items);
+  const commercial = order.commercialSnapshot ? readCommercialSnapshot(order.commercialSnapshot) : null;
+  if (commercial && (commercial.vendorId !== order.vendorId || Math.abs(goodsAmount - commercial.vendorProductAndPacking) > 0.005)) {
+    throw new Error('Saved commercial payout differs from order snapshot.');
+  }
+  // Collected delivery is a separate recovery; actual courier invoice remains
+  // separately payable and must not be guessed or netted against vendor base.
+  const amount = goodsAmount + (commercial?.deliveryCharge ?? 0);
 
   await createLedgerEntry({
     vendorId: order.vendorId,
@@ -499,34 +505,8 @@ export async function releaseEligiblePayouts(vendorId?: string) {
   }
 }
 
-export async function applyRefundAdjustment(input: {
-  vendorId: string;
-  orderId?: string | null;
-  refundAmount: number;
-  reason?: string;
-}) {
-  await ensurePayoutTables();
-  const id = randomUUID();
-  const refundAmount = numberValue(input.refundAmount);
-
-  await prisma.$executeRaw`
-    INSERT INTO "RefundAdjustment" (
-      "id", "vendorId", "orderId", "refundAmount", "reason",
-      "adjustedFromPayout", "createdAt", "updatedAt"
-    ) VALUES (
-      ${id}, ${input.vendorId}, ${input.orderId || null}, ${refundAmount},
-      ${input.reason || null}, true, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
-    )
-  `;
-  await createLedgerEntry({
-    vendorId: input.vendorId,
-    orderId: input.orderId || null,
-    type: 'REFUND_DEBIT',
-    debitAmount: refundAmount,
-    note: input.reason || 'Refund adjusted from payout.',
-  });
-  await rebuildVendorWallet(input.vendorId);
-}
+// Unsafe standalone adjustment posting is retired; all return operations use the atomic service.
+export async function applyRefundAdjustment(_input:{vendorId:string;orderId?:string|null;refundAmount:number;reason?:string}):Promise<never>{throw new Error('Use the atomic return/refund transition with a stable return ID.');}
 
 export async function getVendorWallet(vendorId: string) {
   await ensureVendorWallet(vendorId);

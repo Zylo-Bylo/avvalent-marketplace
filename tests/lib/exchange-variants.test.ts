@@ -1,0 +1,18 @@
+import {it,expect} from 'vitest';
+import {quoteCommercialOrder,type CommercialPolicy} from '@/lib/commercial-policy';
+import {admitReplacementLines} from '@/lib/exchange-variants';
+const p:CommercialPolicy={version:'synthetic',effectiveAt:'2026-01-01T00:00:00Z',vendorId:'v',productId:'p',customerPrice:290,vendorBaseGstInclusive:220,packaging:0,commission:22,commissionGstPercent:null,freeDeliveryThreshold:1000,paidForwardDelivery:60,reversePickup:60,replacementDelivery:60};
+const s=quoteCommercialOrder('v',[{productId:'p',variantId:'M',quantity:1,policy:p}]);
+const product={id:'p',vendorId:'v',price:290,vendorPrice:220,inventory:10};
+const m={id:'M',productId:'p',price:290,vendorPrice:220,sku:'SKU-M',sizeLabel:'M',color:'Black',stockQuantity:5,status:'IN_STOCK'};
+const l={...m,id:'L',sku:'SKU-L',sizeLabel:'L'};
+it('freezes source M and replacement L independently without changing saved order',()=>{const before=JSON.stringify(s);expect(admitReplacementLines(s,[1],['L'],[product],[m,l])).toEqual([{lineIndex:0,productId:'p',sourceVariantId:'M',variantId:'L',sourceLabel:'M / Black / SKU-M',label:'L / Black / SKU-L',sku:'SKU-L',quantity:1,unitPrice:290,vendorBase:220}]);expect(JSON.stringify(s)).toBe(before);});
+it('retains legacy same-variant request semantics when selection omitted',()=>expect(admitReplacementLines(s,[1],undefined,[product],[m,l])[0].variantId).toBe('M'));
+it.each([320,260])('blocks price difference %s without inventing a collection/refund',price=>expect(()=>admitReplacementLines(s,[1],['L'],[product],[m,{...l,price}])).toThrow('PRICE_DIFFERENCE_REVIEW_REQUIRED'));
+it.each([0,-1])('rejects unavailable L stock %i',stockQuantity=>expect(()=>admitReplacementLines(s,[1],['L'],[product],[m,{...l,stockQuantity}])).toThrow('unavailable'));
+it('rejects inactive replacement even with positive stock',()=>expect(()=>admitReplacementLines(s,[1],['L'],[product],[m,{...l,status:'ARCHIVED'}])).toThrow('unavailable'));
+it('rejects another product, missing/unknown variant or variant-to-null substitution',()=>{for(const target of ['foreign','unknown',null])expect(()=>admitReplacementLines(s,[1],[target],[product],[m,l,{...l,id:'foreign',productId:'other'}])).toThrow('same product');});
+it('rejects another Vendor',()=>expect(()=>admitReplacementLines(s,[1],['L'],[{...product,vendorId:'other'}],[m,l])).toThrow('unavailable'));
+it('blocks different/missing vendor base even if selling price matches',()=>{expect(()=>admitReplacementLines(s,[1],['L'],[product],[m,{...l,vendorPrice:230}])).toThrow('FINANCIAL_MAPPING');expect(()=>admitReplacementLines(s,[1],['L'],[{...product,vendorPrice:null}],[m,{...l,vendorPrice:null}])).toThrow('FINANCIAL_MAPPING');});
+it.each([[0],[2],[-1],[0.5],[]])('rejects invalid quantity input %j',(...quantities)=>{expect(()=>admitReplacementLines(s,quantities as number[],['L'],[product],[m,l])).toThrow('quantities');});
+it('rejects malformed selection array',()=>{for(const ids of [[],['L','M'],'L',[123]])expect(()=>admitReplacementLines(s,[1],ids,[product],[m,l])).toThrow();});

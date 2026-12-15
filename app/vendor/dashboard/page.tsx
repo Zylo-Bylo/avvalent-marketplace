@@ -2197,9 +2197,8 @@ export default function VendorDashboardPage() {
                                     className="h-14 w-14 rounded-lg object-cover"
                                   />
                                   <div>
-                                    <p className="font-semibold">
-                                      {product.name}
-                                    </p>
+                                    <p className="font-semibold">{product.name}</p>
+                                    <Link className="text-xs font-semibold text-blue-700" href={"/vendor/dashboard/upload?edit=" + encodeURIComponent(product.id)}>Edit product</Link>
                                     <p className="text-xs text-gray-500">
                                       {product.createdAt
                                         ? new Date(

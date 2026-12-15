@@ -1226,12 +1226,13 @@ export default function OrderPage() {
                     <p>
                       Status: <span className="font-bold">{returnRequest.status}</span>
                     </p>
+                    <p>Refund statuses are local records. Provider payment/refund transfer is not verified here.</p>
                     <p>Reason: {returnRequest.reason}</p>
                     {returnRequest.adminNote && (
                       <p>Admin note: {returnRequest.adminNote}</p>
                     )}
                     {returnRequest.refundReference && (
-                      <p>Refund ref: {returnRequest.refundReference}</p>
+                      <p>Local refund record reference: {returnRequest.refundReference}. Provider transfer is unverified.</p>
                     )}
                   </div>
                 ) : order.status === 'DELIVERED' ? (
@@ -1331,6 +1332,7 @@ export default function OrderPage() {
             </aside>
           </div>
         </div>
+        <div className="mx-auto max-w-7xl px-4 py-6"><Link href="/exchanges" className="font-bold text-pink-700 underline">Request or track an exchange</Link></div>
       </main>
     </div>
   );

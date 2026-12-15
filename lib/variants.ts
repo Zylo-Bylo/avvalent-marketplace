@@ -1,8 +1,12 @@
 import { randomUUID } from 'crypto';
-import { prisma } from '@/lib/prisma';
+import type { Prisma } from '@prisma/client';
+import { isPostgres, prisma } from '@/lib/prisma';
+import { isGuardedPreview } from '@/lib/preview-policy';
+import { assertPreviewDataAccess } from '@/lib/preview-request';
 
 export type ProductVariantInput = {
   id?: string;
+  barcode?: string | null;
   sizeLabel?: string | null;
   numericSize?: string | null;
   color?: string | null;
@@ -26,6 +30,7 @@ export type CartVariantItem = {
 export type ProductVariantRow = {
   id: string;
   productId: string;
+  barcode?: string | null;
   sizeLabel: string | null;
   numericSize: string | null;
   color: string | null;
@@ -224,6 +229,8 @@ export function normalizeVariants(
       };
       return {
         ...normalizedVariant,
+        id: typeof variant.id === "string" ? variant.id : undefined,
+        barcode: String(variant.barcode || "").trim() || null,
         sku: getUniqueVariantSku(
           String(variant.sku || '').trim(),
           String(fallback.sku || '').trim(),
@@ -255,6 +262,8 @@ export function normalizeVariants(
 
   return [
     {
+      id: undefined,
+      barcode: null,
       sizeLabel: '',
       numericSize: '',
       color: fallback.color || '',
@@ -316,6 +325,7 @@ export async function replaceProductVariants(
         "numericSize",
         "color",
         "sku",
+        "barcode",
         "stockQuantity",
         "price",
         "vendorPrice",
@@ -332,6 +342,7 @@ export async function replaceProductVariants(
         ${variant.numericSize || null},
         ${variant.color || null},
         ${availableSku},
+        ${variant.barcode},
         ${variant.stockQuantity},
         ${variant.price},
         ${variant.vendorPrice},
@@ -352,18 +363,21 @@ const checkoutVariantSelect = {
   imageUrl: true, status: true, lowStockThreshold: true, createdAt: true, updatedAt: true,
 } as const;
 
-export async function getVariantsForProducts(productIds: string[]) {
-  if (productIds.length === 0) {
-    return [];
-  }
+export async function getVariantsForProducts(productIds:string[]) {
+ if(!productIds.length)return [];
+ if(isGuardedPreview(process.env))return readVariantsForProducts(productIds);
+ await ensureVariantSchema();
+ return prisma.productVariant.findMany({where:{productId:{in:productIds}},orderBy:[{numericSize:'asc'},{sizeLabel:'asc'},{color:'asc'}],select:checkoutVariantSelect});
+}
 
-  await ensureVariantSchema();
-
-  return prisma.productVariant.findMany({
-    where: { productId: { in: productIds } },
-    orderBy: [{ numericSize: 'asc' }, { sizeLabel: 'asc' }, { color: 'asc' }],
-    select: checkoutVariantSelect,
-  });
+// SELECT * tolerates an older table without barcode. Callers supply null
+// for that absent field and do not initialize or alter the schema.
+export async function readVariantsForProducts(productIds:string[]) {
+ if(!productIds.length)return [];
+ if(isGuardedPreview(process.env)){await assertPreviewDataAccess();return prisma.productVariant.findMany({where:{productId:{in:productIds}},orderBy:[{numericSize:'asc'},{sizeLabel:'asc'},{color:'asc'}]});}
+ const ids=JSON.stringify(productIds);
+ return isPostgres ? prisma.$queryRaw<ProductVariantRow[]>`SELECT * FROM "ProductVariant" WHERE "productId" IN (SELECT jsonb_array_elements_text(CAST(${ids} AS JSONB))) ORDER BY "numericSize","sizeLabel","color"`
+ : prisma.$queryRaw<ProductVariantRow[]>`SELECT * FROM "ProductVariant" WHERE "productId" IN (SELECT value FROM json_each(${ids})) ORDER BY "numericSize","sizeLabel","color"`;
 }
 
 export async function getProductVariants(productId: string) {
@@ -460,59 +474,28 @@ export async function validateVariantCartStock(items: CartVariantItem[]) {
   return { ok: true as const };
 }
 
-export async function reduceVariantStockForOrder(orderId: string) {
-  const items = await prisma.orderItem.findMany({
-    where: { orderId },
-    select: { variantId: true, quantity: true },
-  });
-
-  if (!items.some((item) => item.variantId)) {
-    return;
-  }
-
-  await ensureVariantSchema();
-
-  for (const item of items) {
-    if (!item.variantId) continue;
-    const rows = await prisma.$queryRaw<ProductVariantRow[]>`
-      SELECT * FROM "ProductVariant" WHERE "id" = ${item.variantId} LIMIT 1
-    `;
-    const variant = rows[0];
-    if (!variant) continue;
-    const nextStock = Math.max(0, toInt(variant.stockQuantity) - toInt(item.quantity, 1));
+export async function changeVariantStockForOrder(
+  tx: Prisma.TransactionClient,
+  items: { productId: string; variantId: string | null; quantity: number }[],
+  action: 'sale' | 'restore',
+) {
+  const variantIds = [...new Set(items.flatMap(item => item.variantId ? [item.variantId] : []))].sort();
+  for (const id of variantIds) {
+    const [variant] = isPostgres
+      ? await tx.$queryRaw<ProductVariantRow[]>`SELECT * FROM "ProductVariant" WHERE "id"=${id} FOR UPDATE`
+      : await tx.$queryRaw<ProductVariantRow[]>`SELECT * FROM "ProductVariant" WHERE "id"=${id}`;
+    if (!variant || items.some(item => item.variantId === id && item.productId !== variant.productId)) {
+      throw new Error('Order variant does not match product.');
+    }
+    const quantity = items.filter(item => item.variantId === id)
+      .reduce((sum, item) => sum + toInt(item.quantity, 1), 0);
+    if (action === 'sale' && toInt(variant.stockQuantity) < quantity) throw new Error('Insufficient variant stock');
+    const nextStock = toInt(variant.stockQuantity) + (action === 'sale' ? -quantity : quantity);
     const status = getVariantStockStatus(nextStock, variant.lowStockThreshold);
-    await prisma.$executeRaw`
+    await tx.$executeRaw`
       UPDATE "ProductVariant"
-      SET "stockQuantity" = ${nextStock},
-          "status" = ${status},
-          "updatedAt" = CURRENT_TIMESTAMP
-      WHERE "id" = ${variant.id}
-    `;
-  }
-}
-
-export async function restoreVariantStockForOrder(orderId: string) {
-  await ensureVariantSchema();
-  const items = await prisma.orderItem.findMany({
-    where: { orderId },
-    select: { variantId: true, quantity: true },
-  });
-
-  for (const item of items) {
-    if (!item.variantId) continue;
-    const rows = await prisma.$queryRaw<ProductVariantRow[]>`
-      SELECT * FROM "ProductVariant" WHERE "id" = ${item.variantId} LIMIT 1
-    `;
-    const variant = rows[0];
-    if (!variant) continue;
-    const nextStock = toInt(variant.stockQuantity) + toInt(item.quantity, 1);
-    const status = getVariantStockStatus(nextStock, variant.lowStockThreshold);
-    await prisma.$executeRaw`
-      UPDATE "ProductVariant"
-      SET "stockQuantity" = ${nextStock},
-          "status" = ${status},
-          "updatedAt" = CURRENT_TIMESTAMP
-      WHERE "id" = ${variant.id}
+      SET "stockQuantity" = ${nextStock}, "status" = ${status}, "updatedAt" = CURRENT_TIMESTAMP
+      WHERE "id" = ${id}
     `;
   }
 }

@@ -5,6 +5,8 @@ import {
   shouldUseFallbackCatalog,
 } from '@/lib/fallback-catalog';
 import { ensureCategoryAtelierSchema } from '@/lib/category-atelier-schema';
+import { isGuardedPreview } from '@/lib/preview-policy';
+import { assertPreviewDataAccess } from '@/lib/preview-request';
 
 const PUBLIC_CATEGORY_CACHE_CONTROL =
   'public, max-age=30, s-maxage=120, stale-while-revalidate=60';
@@ -138,6 +140,7 @@ function slugify(value: string) {
 
 export async function GET(request: Request) {
   try {
+    if (isGuardedPreview(process.env)) await assertPreviewDataAccess();
     const requestStartedAt = performance.now();
     const categories = await readPublicCategories();
     const queryFinishedAt = performance.now();
@@ -145,7 +148,7 @@ export async function GET(request: Request) {
     const transformFinishedAt = performance.now();
     const body = JSON.stringify({ categories: publicCategories });
     const serializationFinishedAt = performance.now();
-    const forceFresh = new URL(request.url).searchParams.get('fresh') === '1';
+    const forceFresh = new URL(request?.url || 'http://localhost/api/categories').searchParams.get('fresh') === '1';
 
     return new NextResponse(body, {
       headers: {

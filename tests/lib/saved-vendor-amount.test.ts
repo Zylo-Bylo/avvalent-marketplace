@@ -1,0 +1,12 @@
+import {it,expect,vi} from 'vitest';
+vi.mock('@/lib/prisma',()=>({prisma:{}}));
+import {savedVendorAmount,vendorAmountView} from '@/lib/saved-vendor-amount';
+import {returnFailure} from '@/lib/returns';
+it.each([{vendorPayout:0,vendorPrice:160,quantity:1},{vendorPayout:null,vendorPrice:0,quantity:2}])('preserves zero instead of customer fallback %j',item=>expect(savedVendorAmount([item])).toBe(0));
+it('uses saved payout or saved base without commission deduction',()=>{expect(savedVendorAmount([{vendorPayout:220,vendorPrice:160,quantity:2}])).toBe(440);expect(savedVendorAmount([{vendorPayout:null,vendorPrice:160,quantity:2}])).toBe(320);});
+it.each([{vendorPayout:null,vendorPrice:null,quantity:1},{quantity:1},{vendorPayout:NaN,vendorPrice:160,quantity:1},{vendorPayout:-1,quantity:1},{vendorPayout:10,quantity:0},{vendorPayout:10,quantity:0.5},{vendorPayout:'220',quantity:1}])('blocks missing/invalid values %j',item=>expect(()=>savedVendorAmount([item])).toThrow('blocked'));
+it('does not turn empty lines into a zero payable',()=>expect(()=>savedVendorAmount([])).toThrow('blocked'));
+it('missing versus zero displays distinctly and blocks calculations',()=>{expect(vendorAmountView({items:[{vendorPayout:null,vendorPrice:null,quantity:1}]})).toMatchObject({vendorAmount:null,calculationBlocked:true,amountStatus:'MISSING'});expect(vendorAmountView({items:[{vendorPayout:0,quantity:1}]})).toMatchObject({vendorAmount:0,calculationBlocked:false,amountStatus:'AVAILABLE'});});
+it('policy data remains Finance-gated even with known saved amount',()=>expect(vendorAmountView({commercialSnapshot:{},items:[{vendorPayout:168,quantity:1}]})).toMatchObject({vendorAmount:168,calculationBlocked:true,amountStatus:'FINANCE_PENDING'}));
+it('missing schema gets explicit migration-required response',()=>expect(returnFailure({meta:{code:'42P01'}})).toMatchObject({status:503,body:{code:'RETURN_MIGRATION_REQUIRED'}}));
+it('missing amount is a blocked calculation, not server default zero',()=>{try{savedVendorAmount([{quantity:1}]);}catch(e){expect(returnFailure(e)).toMatchObject({status:409,body:{code:'VENDOR_AMOUNT_MISSING'}});}});

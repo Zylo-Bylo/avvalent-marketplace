@@ -2,7 +2,7 @@ import { timingSafeEqual } from 'node:crypto';
 export const QUOTE_STAGING_REF='tltcnxuhrqweyxpxjdtd';
 export class QuotePreviewError extends Error { constructor(public code:string,public status=503){super(code);} }
 export type QuotePreviewConfig={mode:'attest-only'|'quote-read-only';deployment:string;commit:string;artifact:string;role:string;hosts:string[];orders:string[];emails:string[];local:boolean;allowLogin:boolean;reviewer:string;expiresAt:number;runId:string};
-export function quotePreviewRequested(env:NodeJS.ProcessEnv=process.env){return env.VERCEL_ENV==='preview'||env.ZYLO_QUOTE_PREVIEW_MODE!==undefined;}
+export function quotePreviewRequested(env:NodeJS.ProcessEnv=process.env){return env.ZYLO_QUOTE_PREVIEW_MODE!==undefined || (env.VERCEL_ENV==='preview' && env.ZYLO_PREVIEW_GUARD!=='1');}
 export function readQuotePreviewConfig(env:NodeJS.ProcessEnv=process.env):QuotePreviewConfig|null{
  if(!quotePreviewRequested(env))return null;
  const fail=()=>{throw new QuotePreviewError('QUOTE_PREVIEW_CONFIGURATION_REQUIRED');};

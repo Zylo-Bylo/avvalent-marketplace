@@ -25,7 +25,7 @@ const mocks = vi.hoisted(() => {
   };
 });
 
-vi.mock("@/lib/prisma", () => ({ prisma: mocks.prisma }));
+vi.mock("@/lib/prisma", () => ({ isPostgres:true, prisma: mocks.prisma }));
 vi.mock("@/lib/variants", () => ({
   getVariantsForProducts: vi.fn().mockResolvedValue([]),
   reduceVariantStockForOrder: vi.fn(),
@@ -81,6 +81,8 @@ describe("Phase-3 inventory service", () => {
       name: "Main Warehouse",
       code: "MAIN",
     });
+    mocks.tx.$queryRaw = mocks.prisma.$queryRaw;
+    mocks.tx.vendorWarehouse = mocks.prisma.vendorWarehouse;
     mocks.tx.$executeRaw.mockResolvedValue(undefined);
     mocks.tx.product.update.mockResolvedValue(undefined);
   });
@@ -128,7 +130,8 @@ describe("Phase-3 inventory service", () => {
       }),
     ).rejects.toThrow("Only 7 available stock can be removed.");
 
-    expect(mocks.prisma.$transaction).not.toHaveBeenCalled();
+    expect(mocks.prisma.$transaction).toHaveBeenCalledOnce();
+    expect(mocks.tx.$executeRaw).not.toHaveBeenCalled();
   });
 
   it("rejects inactive or cross-vendor warehouse assignment", async () => {

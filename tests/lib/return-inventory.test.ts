@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   transaction: vi.fn(),
@@ -77,6 +77,7 @@ function createClient(
       if (query.sql.includes('FROM "ReturnStockDisposition" disposition')) return [row];
       if (query.sql.includes('SELECT "quantity"')) return quantities.map((quantity) => ({ quantity }));
       if (query.sql.includes('SELECT "disposition", "processedAt"')) return [processedState];
+      if (query.sql.includes('FROM "StockSaleEvidence" sale')) return [{id:'sale-1',quantity:row.orderedQuantity,restored:0}];
       return [];
     }),
     $executeRaw: vi.fn().mockResolvedValue(1),
@@ -97,8 +98,10 @@ function executedSql(client: ReturnType<typeof createClient>) {
 }
 
 describe('return inventory service', () => {
+  afterEach(()=>vi.unstubAllEnvs());
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.stubEnv('DATABASE_URL','postgresql://synthetic@127.0.0.1:1/synthetic');
   });
 
   it.each([

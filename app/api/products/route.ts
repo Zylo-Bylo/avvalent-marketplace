@@ -1,10 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { requireAdminUser } from '@/lib/admin-auth';
+import { adminProductFinancialSelect } from '@/lib/admin-product-financials';
 import { prisma } from '@/lib/prisma';
 import {
   getFallbackProducts,
   shouldUseFallbackCatalog,
 } from '@/lib/fallback-catalog';
 import { normalizeProductImageFallback } from '@/lib/product-image-fallback';
+import { isMissingCatalogSchema, catalogMigrationRequired } from '@/lib/catalog-schema';
 
 const categoryAliases: Record<string, string[]> = {
   fashion: ['fashion', 'kurti-saree-lehenga', 'women-western', 'men', 'bags-footwear'],
@@ -99,6 +102,7 @@ export async function GET(request: NextRequest) {
     const productTypeId = searchParams.get('productTypeId');
     const vendorId = searchParams.get('vendorId');
     const search = searchParams.get('search');
+    const exactSku = searchParams.get('sku')?.trim();
     const brand = searchParams.get('brand');
     const minPrice = searchParams.get('minPrice');
     const maxPrice = searchParams.get('maxPrice');
@@ -107,6 +111,10 @@ export async function GET(request: NextRequest) {
     const featuredOnly = searchParams.get('featured') === 'true';
     const includeOutOfStock = searchParams.get('includeOutOfStock') === 'true';
     const includeInventoryDetails = searchParams.get('includeInventoryDetails') === 'true';
+    const includeFinancials = searchParams.get('includeFinancials') === 'true';
+    if (includeFinancials && !await requireAdminUser()) {
+      return NextResponse.json({ error: 'Admin access required.' }, { status: 403 });
+    }
     const sort = searchParams.get('sort') || 'newest';
     const requestedLimit = parseInt(searchParams.get('limit') || '24', 10);
     const limit = Math.min(Math.max(Number.isFinite(requestedLimit) ? requestedLimit : 24, 1), 48);
@@ -158,9 +166,19 @@ export async function GET(request: NextRequest) {
       where.vendorId = vendorId;
     }
 
+    if (exactSku) {
+      andFilters.push({ OR: [
+        { sku: textEquals(exactSku) },
+        { variants: { some: { sku: textEquals(exactSku) } } },
+      ] });
+    }
+
     if (search) {
       andFilters.push({
         OR: [
+          {
+            variants: { some: { sku: textEquals(search) } },
+          },
           {
             name: {
               ...textContains(search),
@@ -241,6 +259,7 @@ export async function GET(request: NextRequest) {
       'productTypeId',
       'vendorId',
       'search',
+      'sku',
       'brand',
       'minPrice',
       'maxPrice',
@@ -250,6 +269,7 @@ export async function GET(request: NextRequest) {
       'includeOutOfStock',
       'includeInventoryDetails',
       'sort',
+      'includeFinancials',
       'limit',
       'offset',
       'price',
@@ -315,8 +335,11 @@ export async function GET(request: NextRequest) {
                 : { createdAt: 'desc' as const };
 
     const productSelect = {
+      ...(includeFinancials ? { description: true, ...adminProductFinancialSelect } : {}),
       id: true,
       name: true,
+      sku: true,
+      ...(includeOutOfStock ? { variants: { select: { sku: true } } } : {}),
       slug: true,
       price: true,
       mrp: true,
@@ -393,7 +416,7 @@ export async function GET(request: NextRequest) {
     return new NextResponse(body, {
       headers: {
         'Content-Type': 'application/json; charset=utf-8',
-        'Cache-Control': privateInventoryResponse
+        'Cache-Control': privateInventoryResponse || includeFinancials
           ? 'private, no-store'
           : 'public, max-age=0, s-maxage=15, stale-while-revalidate=15',
         'Server-Timing': [
@@ -404,8 +427,9 @@ export async function GET(request: NextRequest) {
       },
     });
   } catch (error) {
+    if (isMissingCatalogSchema(error)) return catalogMigrationRequired();
     console.error('Products fetch error:', error);
-    if (shouldUseFallbackCatalog(error)) {
+    if (!new URL(request.url).searchParams.has('includeFinancials') && !new URL(request.url).searchParams.has("sku") && shouldUseFallbackCatalog(error)) {
       const { searchParams } = new URL(request.url);
       return NextResponse.json(getFallbackProducts(searchParams));
     }

@@ -1,5 +1,7 @@
 import { NextResponse } from 'next/server';
 import { requireAdminApiUser } from '@/lib/admin-auth';
+import { acceptanceCategory, acceptanceSubcategory } from '@/lib/catalog-acceptance';
+import { assertPreviewDataAccess } from '@/lib/preview-request';
 import {
   getCategoryUploadTemplate,
   getResolvedCategorySpecifications,
@@ -16,6 +18,15 @@ export async function GET(request: Request) {
     const categoryId = searchParams.get('categoryId');
     const subcategoryId = searchParams.get('subcategoryId');
     const productTypeId = searchParams.get('productTypeId');
+
+    if (process.env.ZYLO_PREVIEW_CATALOG_SCHEMA !== undefined) {
+      await assertPreviewDataAccess();
+      // The one fixture uses the form's built-in shampoo template. The shared helper performs DDL.
+      if (categoryId !== acceptanceCategory || (subcategoryId && subcategoryId !== acceptanceSubcategory) || productTypeId) {
+        return NextResponse.json({ error: 'CATALOG_ACCEPTANCE_DENIED' }, { status: 403 });
+      }
+      return NextResponse.json({ template: null });
+    }
 
     if (!categoryId) {
       return NextResponse.json(

@@ -4,6 +4,9 @@ import { NextRequest, NextResponse } from 'next/server';
 import { verifyPassword, signToken } from '@/lib/auth';
 import { sendOtpEmail } from '@/lib/email';
 import { setAuthCookies } from '@/lib/session-cookies';
+import { approvedPreviewLoginEmail, isGuardedPreview } from '@/lib/preview-policy';
+import { withPreviewLoginSecurityWrite } from '@/lib/preview-login-security';
+import { assertPreviewDataAccess } from '@/lib/preview-request';
 import {
   findLocalLoginUserByEmail,
   getLocalPasswordHash,
@@ -29,7 +32,7 @@ export async function POST(request: NextRequest) {
   if(preview&&(!preview.allowLogin||typeof body.email!=='string'||!preview.emails.includes(body.email.trim().toLowerCase())))return NextResponse.json({error:'QUOTE_PREVIEW_ACCOUNT_REJECTED'},{status:403});
   const { email, password, expectedRole } = body;
 
-  if (!email || !password) {
+  if (typeof email !== 'string' || typeof password !== 'string' || !email || !password) {
     return NextResponse.json({ error: 'Missing email or password' }, { status: 400 });
   }
 
@@ -56,6 +59,13 @@ export async function POST(request: NextRequest) {
   const localSqlite = shouldUseLocalSqliteAuth();
   const prismaModule = localSqlite ? null : await import('@/lib/prisma');
   const normalizedEmail = normalizeEmail(email);
+  const guardedPreview = !preview && isGuardedPreview(process.env);
+  if (guardedPreview) {
+    await assertPreviewDataAccess();
+    if (!approvedPreviewLoginEmail(normalizedEmail, process.env)) {
+      return NextResponse.json({ error: 'PREVIEW_LOGIN_NOT_APPROVED' }, { status: 403 });
+    }
+  }
   const user = localSqlite
     ? findLocalLoginUserByEmail(normalizedEmail)
     : await prismaModule!.prisma.user.findUnique({
@@ -75,6 +85,11 @@ export async function POST(request: NextRequest) {
   }
 
   if(preview&&(!user.emailVerified||user.role!=='CUSTOMER'))return NextResponse.json({error:'QUOTE_PREVIEW_ACCOUNT_REJECTED'},{status:403});
+  // This diagnostic Preview cannot send OTP/email or verify/create accounts.
+  if (guardedPreview && !user.emailVerified) {
+    return NextResponse.json({ error: 'PREVIEW_VERIFIED_ACCOUNT_REQUIRED' }, { status: 403 });
+  }
+
   if (user.lockedUntil && user.lockedUntil > new Date()) {
     return NextResponse.json(
       { error: `Account locked. Try again after ${user.lockedUntil.toLocaleString()}.` },
@@ -92,13 +107,13 @@ export async function POST(request: NextRequest) {
     const shouldLock = failedLoginAttempts >= MAX_LOGIN_ATTEMPTS;
 
     if (shouldPersistLoginSecurity) {
-      await prismaModule!.prisma.user.update({
+      await withPreviewLoginSecurityWrite(user.id, () => prismaModule!.prisma.user.update({
         where: { id: user.id },
         data: {
           failedLoginAttempts,
           lockedUntil: shouldLock ? minutesFromNow(LOCK_MINUTES) : null,
         },
-      });
+      }));
     }
 
     return NextResponse.json({ error: 'Invalid credentials' }, { status: 401 });
@@ -151,13 +166,13 @@ export async function POST(request: NextRequest) {
   }
 
   if (shouldPersistLoginSecurity) {
-    await prismaModule!.prisma.user.update({
+    await withPreviewLoginSecurityWrite(user.id, () => prismaModule!.prisma.user.update({
       where: { id: user.id },
       data: {
         failedLoginAttempts: 0,
         lockedUntil: null,
       },
-    });
+    }));
   }
 
   const token = signToken({ userId: user.id, role: user.role });

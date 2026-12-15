@@ -24,7 +24,9 @@ async function ensureHomepageContentTable() {
 
 export async function GET() {
   try {
-    await ensureHomepageContentTable();
+    if (!/^postgres(?:ql)?:\/\//.test(process.env.DATABASE_URL || '')) {
+      await ensureHomepageContentTable();
+    }
 
     const rows = await prisma.$queryRaw<{ content: string }[]>`
       SELECT "content" FROM "HomepageContent" WHERE "id" = ${CONTENT_ID} LIMIT 1

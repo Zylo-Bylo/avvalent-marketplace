@@ -2,14 +2,13 @@ import {quotePreviewWriteBlock} from '@/lib/quote-preview-http';
 import { NextResponse } from 'next/server';
 import {
   createReturnId,
-  ensureReturnRefundTable,
+  returnFailure,
 } from '@/lib/returns';
 import { prisma } from '@/lib/prisma';
 import { getAuthSession } from '@/lib/session-cookies';
 import {
   ALLOWED_RETURN_REASONS,
   calculateReturnRisk,
-  ensureTrustTables,
   getOrderTrustSnapshot,
   isAllowedReturnReason,
   createTrustId,
@@ -34,11 +33,7 @@ async function getUserId() {
   return session?.userId || null;
 }
 
-async function getExistingRequest(orderId: string, initializeSchema = true) {
-  if (initializeSchema) {
-    await ensureReturnRefundTable();
-    await ensureTrustTables();
-  }
+async function getExistingRequest(orderId: string) {
 
   const rows = await prisma.$queryRaw<ReturnRequestRow[]>`
     SELECT * FROM "ReturnRefundRequest"
@@ -69,7 +64,7 @@ export async function GET(
   }
 
   try {
-    return NextResponse.json({ request: await getExistingRequest(id, false) });
+    return NextResponse.json({ request: await getExistingRequest(id) });
   } catch (error) {
     const code = (error as { code?: string; meta?: { code?: string } })?.meta?.code
       ?? (error as { code?: string })?.code;
@@ -84,7 +79,8 @@ export async function POST(
   request: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
-  const previewBlocked=quotePreviewWriteBlock(); if(previewBlocked)return previewBlocked;
+ const blocked=quotePreviewWriteBlock();if(blocked)return blocked;
+  try {
   const userId = await getUserId();
   if (!userId) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
@@ -151,7 +147,7 @@ export async function POST(
     );
   }
 
-  const trust = await getOrderTrustSnapshot(id);
+  const trust = await getOrderTrustSnapshot(id,false);
   const verification = trust.verification as
     | {
         verifiedDelivered?: boolean;
@@ -277,10 +273,11 @@ export async function POST(
 
   return NextResponse.json({
     request: created,
-    trust: await getOrderTrustSnapshot(id),
+    trust: await getOrderTrustSnapshot(id,false),
     message:
       risk.riskLevel === 'LOW'
         ? 'Return request submitted with low risk and marked for fast approval.'
         : 'Return request submitted. Admin/vendor will review the evidence.',
   });
+  } catch(error) {const f=returnFailure(error);return NextResponse.json(f.body,{status:f.status});}
 }

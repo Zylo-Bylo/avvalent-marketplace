@@ -5,7 +5,8 @@ import {
   getLocalVendorUser,
   shouldUseLocalSqliteAuth,
 } from '@/lib/local-sqlite-auth';
-import { ensureVariantSchema } from '@/lib/variants';
+import { readVariantsForProducts } from '@/lib/variants';
+import { isMissingCatalogSchema, catalogMigrationRequired } from '@/lib/catalog-schema';
 
 export async function GET(request: NextRequest) {
   try {
@@ -52,28 +53,38 @@ export async function GET(request: NextRequest) {
     }
 
     const { prisma } = await import('@/lib/prisma');
-    await ensureVariantSchema();
+    const id = searchParams.get('id');
+    const where = { vendorId: vendor.id, ...(id ? { id } : {}) };
     // Get vendor's products
     const products = await prisma.product.findMany({
-      where: { vendorId: vendor.id },
+      where,
       include: {
         category: true,
         subcategory: true,
-        variants: true,
       },
       orderBy: { createdAt: 'desc' },
       take: limit,
       skip: offset,
     });
 
-    const total = await prisma.product.count({ where: { vendorId: vendor.id } });
+    const [total, variants] = await Promise.all([
+      prisma.product.count({ where }),
+      readVariantsForProducts(products.map(product => product.id)),
+    ]);
+    const byProduct = new Map<string, typeof variants>();
+    for (const row of variants) {
+      const group = byProduct.get(row.productId) ?? [];
+      group.push({ ...row, barcode: row.barcode ?? null });
+      byProduct.set(row.productId, group);
+    }
 
     return NextResponse.json({
-      products,
+      products: products.map(product => ({ ...product, variants: byProduct.get(product.id) ?? [] })),
       total,
       hasMore: offset + limit < total,
     });
   } catch (error) {
+    if (isMissingCatalogSchema(error)) return catalogMigrationRequired();
     console.error('Product listing error:', error);
     return NextResponse.json({ error: 'Failed to fetch products' }, { status: 500 });
   }
