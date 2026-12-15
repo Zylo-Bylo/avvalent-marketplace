@@ -27,19 +27,34 @@ jobs:
           test -z "$(git status --porcelain)"
           if git config --get-regexp 'http\..*\.extraheader'; then exit 1; fi
           sudo useradd --system --create-home --home-dir /tmp/zylo-build-home zylo_build
-          sudo mkdir -p /tmp/zylo-cli /tmp/zylo-npm-cache
-          sudo chown -R zylo_build:zylo_build "$GITHUB_WORKSPACE" /tmp/zylo-cli /tmp/zylo-npm-cache
+          test ! -e /tmp/zylo-release-source
+          sudo mkdir -p /tmp/zylo-cli /tmp/zylo-npm-cache /tmp/zylo-release-source
+          git archive --format=tar HEAD > /tmp/zylo-source.tar
+          sudo tar -xf /tmp/zylo-source.tar -C /tmp/zylo-release-source
+          git rev-parse HEAD | sudo tee /tmp/zylo-release-source/.release-source-commit >/dev/null
+          sha256sum /tmp/zylo-source.tar | cut -d' ' -f1 | sudo tee /tmp/zylo-release-source/.release-source-archive-sha256 >/dev/null
+          sudo chown -R zylo_build:zylo_build /tmp/zylo-release-source /tmp/zylo-cli /tmp/zylo-npm-cache
+          cd /tmp/zylo-release-source
           build_path="$(dirname "$(command -v node)"):/usr/bin:/bin"
-          sudo setpriv --reuid="$(id -u zylo_build)" --regid="$(id -g zylo_build)" --init-groups --no-new-privs env -i PATH="$build_path" HOME=/tmp/zylo-build-home NPM_CONFIG_CACHE=/tmp/zylo-npm-cache NPM_CONFIG_AUDIT=false NPM_CONFIG_FUND=false NEXT_TELEMETRY_DISABLED=1 CHECKPOINT_DISABLE=1 PRISMA_HIDE_UPDATE_MESSAGE=1 CI=1 DATABASE_URL=postgresql://build_disabled:build_disabled@127.0.0.1:1/build_disabled DIRECT_DATABASE_URL=postgresql://build_disabled:build_disabled@127.0.0.1:1/build_disabled bash -c 'npm ci --ignore-scripts --no-audit --no-fund && npm install --prefix /tmp/zylo-cli vercel@59.5.0 --ignore-scripts --no-audit --no-fund && node scripts/prisma-schema.mjs generate'
+          sudo setpriv --reuid="$(id -u zylo_build)" --regid="$(id -g zylo_build)" --init-groups --no-new-privs env -i PATH="$build_path" HOME=/tmp/zylo-build-home NPM_CONFIG_CACHE=/tmp/zylo-npm-cache NPM_CONFIG_AUDIT=false NPM_CONFIG_FUND=false NEXT_TELEMETRY_DISABLED=1 CHECKPOINT_DISABLE=1 PRISMA_HIDE_UPDATE_MESSAGE=1 CI=1 DATABASE_URL=postgresql://build_disabled:build_disabled@127.0.0.1:1/build_disabled DIRECT_DATABASE_URL=postgresql://build_disabled:build_disabled@127.0.0.1:1/build_disabled bash -c 'test -r package-lock.json && npm ci --ignore-scripts --no-audit --no-fund && npm install --prefix /tmp/zylo-cli vercel@59.5.0 --ignore-scripts --no-audit --no-fund && node scripts/prisma-schema.mjs generate'
       - name: Package without external networking or credentials
         shell: bash
         run: |
           set -euo pipefail
+          cd /tmp/zylo-release-source
           build_path="$(dirname "$(command -v node)"):/usr/bin:/bin"
           build_uid="$(id -u zylo_build)"
           build_gid="$(id -g zylo_build)"
           export build_path build_uid build_gid
           sudo --preserve-env=build_path,build_uid,build_gid unshare --net bash -c 'ip link set lo up; exec setpriv --reuid="$build_uid" --regid="$build_gid" --init-groups --no-new-privs env -i PATH="$build_path" HOME=/tmp/zylo-build-home CI=1 NEXT_TELEMETRY_DISABLED=1 VERCEL_TELEMETRY_DISABLED=1 CHECKPOINT_DISABLE=1 PRISMA_HIDE_UPDATE_MESSAGE=1 NPM_CONFIG_CACHE=/tmp/zylo-npm-cache NPM_CONFIG_OFFLINE=true NPM_CONFIG_IGNORE_SCRIPTS=true NPM_CONFIG_AUDIT=false NPM_CONFIG_FUND=false NODE_OPTIONS=--max-old-space-size=3072 ZYLO_PREVIEW_BUILD=1 DATABASE_URL=postgresql://build_disabled:build_disabled@127.0.0.1:1/build_disabled DIRECT_DATABASE_URL=postgresql://build_disabled:build_disabled@127.0.0.1:1/build_disabled node scripts/phase1-linux-prebuild.mjs'
+      - name: Collect isolated build evidence
+        if: always()
+        shell: bash
+        run: |
+          if test -d /tmp/zylo-release-source/release-evidence; then
+            mkdir -p release-evidence
+            cp -a /tmp/zylo-release-source/release-evidence/. release-evidence/
+          fi
       - name: Preserve sanitized build evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

@@ -6,7 +6,7 @@ const receipt={scope:'PREVIEW_PREBUILD_ONLY_NOT_PRODUCTION_ADMISSION',startedUTC
 function stop(code){throw Error(code);}
 async function unreachable(host,port){return new Promise(resolve=>{const s=net.connect({host,port});s.setTimeout(1500);s.once('connect',()=>{s.destroy();resolve(false);});s.once('error',()=>resolve(true));s.once('timeout',()=>{s.destroy();resolve(true);});});}
 try{
- receipt.sourceCommit=execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim();
+ receipt.sourceCommit=read('.release-source-commit').toString().trim();receipt.sourceArchiveSHA256=read('.release-source-archive-sha256').toString().trim();if(!/^[a-f0-9]{40}$/.test(receipt.sourceCommit)||!/^[a-f0-9]{64}$/.test(receipt.sourceArchiveSHA256))stop('SOURCE_PROVENANCE_REQUIRED');
  if(process.platform!=='linux'||process.version!=='v24.15.0'||process.getuid()===0)stop('LINUX_NODE_NONROOT_REQUIRED');
  if(!/^NoNewPrivs:\s+1$/m.test(fs.readFileSync('/proc/self/status','utf8')))stop('NO_NEW_PRIVILEGES_REQUIRED');
  const permitted=new Set(['PATH','HOME','CI','NEXT_TELEMETRY_DISABLED','VERCEL_TELEMETRY_DISABLED','CHECKPOINT_DISABLE','PRISMA_HIDE_UPDATE_MESSAGE','NODE_OPTIONS','ZYLO_PREVIEW_BUILD','DATABASE_URL','DIRECT_DATABASE_URL','NPM_CONFIG_CACHE','NPM_CONFIG_OFFLINE','NPM_CONFIG_IGNORE_SCRIPTS','NPM_CONFIG_AUDIT','NPM_CONFIG_FUND']);
