@@ -1,0 +1,57 @@
+name: Phase 1 isolated dependency security proposal
+on:
+  push:
+    branches: [codex/phase1-production-release-20261215]
+    paths: [.github/workflows/phase1-security-resolution.yml]
+permissions:
+  contents: read
+jobs:
+  resolve:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24.15.0
+      - name: Resolve only in a separate directory with no credentials or install scripts
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --exit-code f5782458432abc058f106f36249f77656e505fc9 HEAD -- package.json package-lock.json
+          sudo useradd --system --create-home --home-dir /tmp/zylo-dependency-home zylo_deps
+          mkdir -p /tmp/zylo-dependency-proposal
+          cp package.json package-lock.json /tmp/zylo-dependency-proposal/
+          node - <<'NODE'
+          const fs=require('fs'),p='/tmp/zylo-dependency-proposal/package.json';
+          const data=JSON.parse(fs.readFileSync(p));
+          data.dependencies.next='16.5.2';data.devDependencies['eslint-config-next']='16.5.2';
+          fs.writeFileSync(p,JSON.stringify(data,null,2)+'\n');
+          NODE
+          touch /tmp/zylo-dependency-proposal/empty-user.npmrc /tmp/zylo-dependency-proposal/empty-global.npmrc
+          sudo chown -R zylo_deps:zylo_deps /tmp/zylo-dependency-proposal
+          export dependency_path="$PATH"
+          sudo --preserve-env=dependency_path setpriv --reuid=zylo_deps --regid=zylo_deps --init-groups --no-new-privs env -i PATH="$dependency_path" HOME=/tmp/zylo-dependency-home NPM_CONFIG_USERCONFIG=/tmp/zylo-dependency-proposal/empty-user.npmrc NPM_CONFIG_GLOBALCONFIG=/tmp/zylo-dependency-proposal/empty-global.npmrc NPM_CONFIG_CACHE=/tmp/zylo-dependency-home/cache NPM_CONFIG_IGNORE_SCRIPTS=true NPM_CONFIG_FUND=false bash -c '
+            cd /tmp/zylo-dependency-proposal
+            set +e
+            npm audit fix --package-lock-only --ignore-scripts --json --registry=https://registry.npmjs.org --fetch-timeout=60000 --fetch-retries=1 > resolution.json
+            code=$?
+            printf "%s\n" "$code" > resolution-exit.txt
+            [ "$code" -le 1 ] || exit "$code"
+            npm audit --omit=dev --json --registry=https://registry.npmjs.org --fetch-timeout=60000 --fetch-retries=1 > production-audit.json
+            code=$?
+            printf "%s\n" "$code" > audit-exit.txt
+            [ "$code" -le 1 ] || exit "$code"
+          '
+          mkdir -p dependency-proposal-evidence
+          cp /tmp/zylo-dependency-proposal/{package.json,package-lock.json,resolution.json,resolution-exit.txt,production-audit.json,audit-exit.txt} dependency-proposal-evidence/
+          sha256sum dependency-proposal-evidence/{package.json,package-lock.json} > dependency-proposal-evidence/SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: phase1-security-proposal-${{ github.sha }}
+          path: dependency-proposal-evidence/
+          if-no-files-found: error
+          retention-days: 1
