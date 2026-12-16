@@ -19,18 +19,18 @@
     "seed": "node scripts/prisma-schema.mjs generate && npx tsx seed.ts"
   },
   "dependencies": {
-    "@prisma/adapter-better-sqlite3": "^7.8.0",
-    "@prisma/adapter-libsql": "^7.8.0",
-    "@prisma/adapter-pg": "^7.8.0",
-    "@prisma/client": "^7.8.0",
+    "@prisma/adapter-better-sqlite3": "7.10.1",
+    "@prisma/adapter-libsql": "7.10.1",
+    "@prisma/adapter-pg": "7.10.1",
+    "@prisma/client": "7.10.1",
     "@supabase/supabase-js": "^2.105.4",
     "bcryptjs": "^3.0.3",
     "clsx": "^2.1.1",
     "cookie": "^1.1.1",
     "jsonwebtoken": "^9.0.3",
-    "next": "16.2.4",
+    "next": "16.5.2",
     "pg": "8.20.0",
-    "prisma": "^7.8.0",
+    "prisma": "7.10.1",
     "razorpay": "^2.9.0",
     "react": "19.2.4",
     "react-dom": "19.2.4",
@@ -50,10 +50,13 @@
     "@vitest/coverage-v8": "^4.1.9",
     "dotenv": "^17.4.2",
     "eslint": "^9",
-    "eslint-config-next": "16.2.4",
+    "eslint-config-next": "16.5.2",
     "jsdom": "^29.1.1",
     "tailwindcss": "^4",
     "typescript": "^5",
     "vitest": "^4.1.9"
+  },
+  "overrides": {
+    "effect": "3.22.1"
   }
 }

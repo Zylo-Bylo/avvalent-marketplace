@@ -1,9 +1,10 @@
 import type { Prisma } from '@prisma/client';
-import { catalogAcceptanceOperation, isGuardedPreview, runtimeBinding } from './preview-policy';
+import { attestationAuthorized, catalogAcceptanceOperation, isGuardedPreview, runtimeBinding } from './preview-policy';
 import { acceptanceDatabaseMatches } from './acceptance-target';
 import { assertPreviewDataAccess } from './preview-request';
 import { disabledBuildDatabase, guardPreviewPrisma } from './preview-prisma';
-import { acceptancePostgresOptions, previewPostgresOptions } from './preview-postgres';
+import { acceptancePostgresOptions } from './preview-postgres';
+import { createPreviewRuntimePool } from './preview-runtime-db';
 import dotenv from 'dotenv';
 import { PrismaClient } from '@prisma/client';
 import { PrismaBetterSqlite3 } from '@prisma/adapter-better-sqlite3';
@@ -74,13 +75,16 @@ function getQuotePreviewClient() {
   return global.quotePreviewPrisma;
 }
 let catalogClient: PrismaClient | undefined;
+// The inspector shares the base client/pool used by the guarded app. It exposes
+// only a fixed read-only metadata transaction, never an arbitrary query callback.
+let previewRoleClient: { client: PrismaClient; fingerprint: string } | undefined;
 function createPrismaClient(binding?: ReturnType<typeof runtimeBinding>) {
   if (isPostgres) {
     return new PrismaClient({
       adapter: new PrismaPg(
         binding?.catalogAcceptanceSchema ? acceptancePostgresOptions(databaseUrl,binding.identity.database.host,process.env.ZYLO_ACCEPTANCE_DB_CA_PEM!) :
-          binding ? previewPostgresOptions(databaseUrl) : { connectionString: databaseUrl },
-        binding?.catalogAcceptanceSchema ? { schema: binding.catalogAcceptanceSchema } : undefined,
+          binding ? createPreviewRuntimePool(databaseUrl, binding.fingerprint) : { connectionString: databaseUrl },
+        binding?.catalogAcceptanceSchema ? { schema: binding.catalogAcceptanceSchema } : binding ? { disposeExternalPool: true } : undefined,
       ),
     });
   }
@@ -98,6 +102,7 @@ function createPreviewClient() {
   catch { return disabledBuildDatabase('PREVIEW_BINDING_UNVERIFIED'); }
   const client = createPrismaClient(binding);
   if (binding.catalogAcceptanceSchema) catalogClient = client;
+  if (binding.verdict === 'STAGING_MATCH') previewRoleClient = { client, fingerprint: binding.fingerprint };
   let verified: Promise<boolean> | undefined;
   return guardPreviewPrisma(client, async () => {
     const access=await assertPreviewDataAccess();
@@ -107,6 +112,19 @@ function createPreviewClient() {
     }
     return access;
   });
+}
+
+export async function inspectPreviewRuntimeRole(authorization: string | null, hostname: string) {
+  const binding = runtimeBinding(process.env);
+  if (binding.verdict !== 'STAGING_MATCH' || hostname !== binding.hostname ||
+    !attestationAuthorized(authorization, process.env) || !previewRoleClient ||
+    previewRoleClient.fingerprint !== binding.fingerprint || process.env.DATABASE_URL !== databaseUrl) {
+    throw new Error('PREVIEW_RUNTIME_ROLE_REVIEWER_REQUIRED');
+  }
+  const { attestPreviewRuntimeRole } = await import('./preview-runtime-role');
+  return previewRoleClient.client.$transaction(tx => attestPreviewRuntimeRole(tx,
+    { role: binding.identity.database.username.split('.')[0], database: binding.identity.database.database }, binding.fingerprint),
+  { maxWait: 3000, timeout: 10000 });
 }
 
 export async function catalogAcceptanceTransaction<T>(request: Request, operation: 'image' | 'submit' | 'edit',
