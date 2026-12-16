@@ -26,6 +26,9 @@ const mocks = vi.hoisted(() => {
 });
 
 vi.mock("@/lib/prisma", () => ({ isPostgres:true, prisma: mocks.prisma }));
+// Metadata readiness is covered separately and against restricted PostgreSQL.
+// These service-unit fixtures return inventory rows, not information_schema rows.
+vi.mock("@/lib/postgres-schema-readiness", () => ({ assertPostgresColumns: vi.fn().mockResolvedValue(undefined) }));
 vi.mock("@/lib/variants", () => ({
   getVariantsForProducts: vi.fn().mockResolvedValue([]),
   reduceVariantStockForOrder: vi.fn(),

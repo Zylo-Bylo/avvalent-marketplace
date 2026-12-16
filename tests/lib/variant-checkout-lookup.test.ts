@@ -1,6 +1,6 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 const m=vi.hoisted(()=>({find:vi.fn(),ddl:vi.fn()}));
-vi.mock('@/lib/prisma',()=>({prisma:{productVariant:{findMany:m.find},$executeRawUnsafe:m.ddl}}));
+vi.mock('@/lib/prisma',()=>({isPostgres:false,prisma:{productVariant:{findMany:m.find},$executeRawUnsafe:m.ddl}}));
 import { getVariantsForProducts, validateVariantCartStock } from '@/lib/variants';
 const row={id:'navy-m',productId:'product',sizeLabel:'M',numericSize:'32',color:'Navy',stockQuantity:3};
 beforeEach(()=>{vi.clearAllMocks();m.ddl.mockResolvedValue(0);m.find.mockResolvedValue([row]);});

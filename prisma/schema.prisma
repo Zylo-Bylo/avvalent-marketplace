@@ -285,7 +285,7 @@ model VendorAddress {
   id           String            @id @default(cuid())
   vendor       Vendor            @relation(fields: [vendorId], references: [id], onDelete: Cascade)
   vendorId     String
-  type         VendorAddressType
+  type         String
   addressLine1 String
   addressLine2 String?
   landmark     String?
@@ -322,7 +322,7 @@ model VendorWarehouse {
   capacity       Int?
   isDefault      Boolean               @default(false)
   isActive       Boolean               @default(true)
-  status         VendorWarehouseStatus @default(PENDING)
+  status         String @default("PENDING")
   notes          String?
   inventories    Inventory[]
   stockMovements StockMovement[]
@@ -345,11 +345,11 @@ model VendorKycDocument {
   id                   String                  @id @default(cuid())
   vendor               Vendor                  @relation(fields: [vendorId], references: [id], onDelete: Cascade)
   vendorId             String
-  type                 VendorKycDocumentType
+  type                 String
   documentNumberMasked String?
   storagePath          String?
   mimeType             String?
-  status               VendorKycDocumentStatus @default(PENDING)
+  status               String @default("PENDING")
   rejectionReason      String?
   verifiedBy           User?                   @relation("VendorKycVerifiedBy", fields: [verifiedById], references: [id])
   verifiedById         String?
@@ -388,7 +388,7 @@ model VendorSuspensionEvent {
   vendorId    String
   actor       User?                  @relation("VendorSuspensionActor", fields: [actorUserId], references: [id])
   actorUserId String?
-  action      VendorSuspensionAction
+  action      String
   reason      String?
   startsAt    DateTime?
   endsAt      DateTime?
@@ -593,7 +593,8 @@ model Inventory {
   minimumOrderQuantity     Int         @default(1)
   maximumOrderQuantity     Int?
   restockDate              DateTime?
-  stockStatus              StockStatus @default(IN_STOCK)
+  // Existing hosted inventory status is TEXT; keep domain validation in inventory.ts.
+  stockStatus              String @default("IN_STOCK")
   allowBackorder           Boolean     @default(false)
   isPreOrder               Boolean     @default(false)
   bulkPricingTiers         Json?
@@ -622,7 +623,7 @@ model StockMovement {
   warehouseId      String?
   variant          ProductVariant?   @relation(fields: [variantId], references: [id], onDelete: SetNull)
   variantId        String?
-  type             StockMovementType
+  type             String
   reasonCode       String?
   quantity         Int
   oldStock         Int
@@ -733,7 +734,7 @@ model StockReservation {
   order     Order?                 @relation(fields: [orderId], references: [id], onDelete: Cascade)
   orderId   String?
   quantity  Int
-  status    StockReservationStatus @default(RESERVED)
+  status    String @default("RESERVED")
   expiresAt DateTime
   createdAt DateTime               @default(now())
   updatedAt DateTime               @updatedAt
@@ -757,7 +758,7 @@ model VendorBankAccount {
   upiId              String?
   panNumber          String
   gstNumber          String?
-  verificationStatus BankVerificationStatus @default(PENDING)
+  verificationStatus String @default("PENDING")
   rejectionReason    String?
   verifiedAt         DateTime?
   createdAt          DateTime               @default(now())
@@ -787,8 +788,8 @@ model VendorPayout {
   vendor            Vendor       @relation(fields: [vendorId], references: [id], onDelete: Cascade)
   vendorId          String
   payoutAmount      Float
-  payoutStatus      PayoutStatus @default(PENDING)
-  payoutMethod      PayoutMethod @default(BANK_TRANSFER)
+  payoutStatus      String @default("PENDING")
+  payoutMethod      String @default("BANK_TRANSFER")
   bankAccount       VendorBankAccount? @relation(fields: [bankAccountId], references: [id])
   bankAccountId     String?
   transactionId     String?
@@ -810,7 +811,7 @@ model VendorLedger {
   vendorId      String
   order         Order?          @relation(fields: [orderId], references: [id])
   orderId       String?
-  type          LedgerEntryType
+  type          String
   creditAmount  Float           @default(0)
   debitAmount   Float           @default(0)
   balanceAfter  Float           @default(0)
@@ -823,7 +824,7 @@ model VendorLedger {
 
 model CommissionRule {
   id                String             @id @default(cuid())
-  type              CommissionRuleType
+  type              String
   category          Category?          @relation(fields: [categoryId], references: [id])
   categoryId        String?
   vendor            Vendor?            @relation(fields: [vendorId], references: [id])
@@ -848,7 +849,7 @@ model SettlementReport {
   commissionAmount Float                  @default(0)
   refundAmount     Float                  @default(0)
   netPayable       Float                  @default(0)
-  status           SettlementReportStatus @default(DRAFT)
+  status           String @default("DRAFT")
   createdAt        DateTime               @default(now())
   updatedAt        DateTime               @updatedAt
 

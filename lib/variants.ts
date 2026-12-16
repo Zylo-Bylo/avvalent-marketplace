@@ -1,3 +1,4 @@
+import { assertPostgresColumns } from '@/lib/postgres-schema-readiness';
 import { randomUUID } from 'crypto';
 import type { Prisma } from '@prisma/client';
 import { isPostgres, prisma } from '@/lib/prisma';
@@ -136,6 +137,35 @@ async function addOrderItemColumn(name: string, definition: string) {
 let ensureVariantSchemaPromise: Promise<void> | null = null;
 
 async function ensureVariantSchemaUncached() {
+  if (isPostgres) {
+    await assertPostgresColumns({
+  "ProductVariant": [
+    "id",
+    "productId",
+    "sizeLabel",
+    "numericSize",
+    "color",
+    "sku",
+    "stockQuantity",
+    "price",
+    "vendorPrice",
+    "mrp",
+    "imageUrl",
+    "status",
+    "lowStockThreshold",
+    "createdAt",
+    "updatedAt"
+  ],
+  "OrderItem": [
+    "variantId",
+    "sizeLabel",
+    "numericSize",
+    "variantColor",
+    "variantSku"
+  ]
+});
+    return;
+  }
   await prisma.$executeRawUnsafe(`
     CREATE TABLE IF NOT EXISTS "ProductVariant" (
       "id" TEXT PRIMARY KEY,

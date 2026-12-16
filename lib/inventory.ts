@@ -1,3 +1,4 @@
+import { assertPostgresColumns } from '@/lib/postgres-schema-readiness';
 import { randomUUID } from 'crypto';
 import { Prisma } from '@prisma/client';
 import { isPostgres, prisma } from '@/lib/prisma';
@@ -189,6 +190,68 @@ export function getStockSignal(inventory?: Partial<InventoryRow> | null) {
 let ensureInventorySchemaPromise: Promise<void> | null = null;
 
 async function ensureInventorySchemaUncached() {
+  if (isPostgres) {
+    await assertPostgresColumns({
+  "Inventory": [
+    "id",
+    "productId",
+    "vendorId",
+    "warehouseId",
+    "variantId",
+    "sku",
+    "mpn",
+    "openingStock",
+    "receivedStock",
+    "damagedStock",
+    "currentStock",
+    "reservedStock",
+    "availableStock",
+    "lowStockThreshold",
+    "criticalStockThreshold",
+    "minimumOrderQuantity",
+    "maximumOrderQuantity",
+    "restockDate",
+    "stockStatus",
+    "allowBackorder",
+    "isPreOrder",
+    "bulkPricingTiers",
+    "lastLowStockAlertAt",
+    "lastCriticalStockAlertAt",
+    "lastStockUpdatedAt",
+    "createdAt",
+    "updatedAt"
+  ],
+  "StockMovement": [
+    "id",
+    "productId",
+    "vendorId",
+    "warehouseId",
+    "variantId",
+    "type",
+    "reasonCode",
+    "quantity",
+    "oldStock",
+    "newStock",
+    "reason",
+    "orderId",
+    "adjustedByUserId",
+    "createdAt"
+  ],
+  "StockReservation": [
+    "id",
+    "productId",
+    "warehouseId",
+    "variantId",
+    "orderId",
+    "quantity",
+    "status",
+    "expiresAt",
+    "createdAt",
+    "updatedAt"
+  ]
+});
+    return;
+  }
   await prisma.$executeRawUnsafe(`
     CREATE TABLE IF NOT EXISTS "Inventory" (
       "id" TEXT PRIMARY KEY,
