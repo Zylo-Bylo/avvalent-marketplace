@@ -1,4 +1,5 @@
 import fs from 'node:fs';import path from 'node:path';import net from 'node:net';import {execFileSync,spawn} from 'node:child_process';import {createHash} from 'node:crypto';
+import {includePublicCA,smokePackagedRole} from './phase1-packaged-smoke.mjs';
 const root=process.cwd(),out=path.join(root,'release-evidence');fs.mkdirSync(out,{recursive:true});
 const hash=b=>createHash('sha256').update(b).digest('hex');
 const read=(p)=>fs.readFileSync(path.join(root,p));
@@ -25,7 +26,7 @@ try{
  const config=JSON.parse(read('.vercel/output/config.json'));if(config.version!==3)stop('BUILD_OUTPUT_VERSION_REQUIRED');
  const lambda=path.join(root,'.vercel/output/functions/vendor/approval-pending.func/.vc-config.json');const staticPage=path.join(root,'.vercel/output/static/vendor/approval-pending.html');
  receipt.approvalPendingRoute={functionPresent:fs.existsSync(lambda),staticPresent:fs.existsSync(staticPage)};if(!receipt.approvalPendingRoute.functionPresent&&!receipt.approvalPendingRoute.staticPresent)stop('APPROVAL_PENDING_OUTPUT_MISSING');
- const outputRoot=path.join(root,'.vercel/output');let checkedFunctions=0;
+ const outputRoot=path.join(root,'.vercel/output');receipt.publicCATrust=includePublicCA(outputRoot,path.join(root,'certificates/supabase-root-2021.crt'));let checkedFunctions=0;
  function verifyFunctions(dir){for(const e of fs.readdirSync(dir,{withFileTypes:true})){const p=path.join(dir,e.name);if(e.name.endsWith('.func')){const cfg=JSON.parse(fs.readFileSync(path.join(p,'.vc-config.json'),'utf8'));if(cfg.runtime!=='nodejs24.x'||typeof cfg.handler!=='string')stop('FUNCTION_RUNTIME_OR_HANDLER_INVALID');const handler=path.resolve(p,cfg.handler);if(!fs.existsSync(handler)||!fs.realpathSync(handler).startsWith(outputRoot+path.sep))stop('FUNCTION_HANDLER_REFERENCE_MISSING');checkedFunctions++;}else if(e.isDirectory())verifyFunctions(p);}}
  verifyFunctions(path.join(outputRoot,'functions'));if(!checkedFunctions)stop('NO_FUNCTIONS_VERIFIED');
  const appPaths=JSON.parse(read('.next/server/app-paths-manifest.json')),approvalCode=appPaths['/vendor/approval-pending/page'];
@@ -35,5 +36,6 @@ try{
  scan(path.join(root,'.vercel/output'));receipt.outputFiles=files;
  execFileSync('tar',['--sort=name','--mtime=@0','--owner=0','--group=0','--numeric-owner','-czf',path.join(out,'deployable-preview.tgz'),'-C',root,'.vercel/output'],{stdio:'inherit'});
  receipt.archivePrefix='.vercel/output';
- const artifact=fs.readFileSync(path.join(out,'deployable-preview.tgz'));if(artifact.length>100*1024*1024)stop('ARTIFACT_SIZE_BUDGET_EXCEEDED');receipt.artifactBytes=artifact.length;receipt.artifactSHA256=hash(artifact);receipt.status='PASS';
+ const artifact=fs.readFileSync(path.join(out,'deployable-preview.tgz'));if(artifact.length>100*1024*1024)stop('ARTIFACT_SIZE_BUDGET_EXCEEDED');receipt.artifactBytes=artifact.length;receipt.artifactSHA256=hash(artifact);
+ receipt.packagedSmoke=await smokePackagedRole(path.join(out,'deployable-preview.tgz'),receipt.sourceCommit);if(receipt.packagedSmoke.status!=='PASS')stop('PACKAGED_RUNTIME_SMOKE_BLOCKED');receipt.status='PASS';
 }catch(e){receipt.errorCategory=/^[A-Z0-9_]+$/.test(e.message)?e.message:'BUILD_FAILURE_REDACTED';console.error(receipt.errorCategory);process.exitCode=1;}finally{receipt.finishedUTC=new Date().toISOString();fs.writeFileSync(path.join(out,'build-receipt.json'),JSON.stringify(receipt,null,2));}
