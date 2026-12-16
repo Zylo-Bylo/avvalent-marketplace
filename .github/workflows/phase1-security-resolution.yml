@@ -29,6 +29,8 @@ jobs:
           const fs=require('fs'),p='/tmp/zylo-dependency-proposal/package.json';
           const data=JSON.parse(fs.readFileSync(p));
           data.dependencies.next='16.5.2';data.devDependencies['eslint-config-next']='16.5.2';
+          for(const name of ['prisma','@prisma/client','@prisma/adapter-pg','@prisma/adapter-better-sqlite3','@prisma/adapter-libsql']) data.dependencies[name]='7.10.1';
+          data.overrides={...data.overrides,effect:'3.22.1'};
           fs.writeFileSync(p,JSON.stringify(data,null,2)+'\n');
           NODE
           touch /tmp/zylo-dependency-proposal/empty-user.npmrc /tmp/zylo-dependency-proposal/empty-global.npmrc
