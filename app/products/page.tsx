@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { getDisplayDiscountPercent } from "@/lib/display-discount";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
@@ -362,7 +363,7 @@ export default function ProductsPage() {
       category: getProductCategoryName(product),
       price: Number(product.price),
       mrp: product.mrp || undefined,
-      discountPercent: product.discountPercent || undefined,
+      discountPercent: getDisplayDiscountPercent(product.price, product.mrp) || undefined,
       image: product.images?.[0] || fallbackImage,
       shippingCharge: 0,
     });
@@ -403,7 +404,7 @@ export default function ProductsPage() {
       category: getProductCategoryName(product),
       price: product.price,
       mrp: product.mrp || undefined,
-      discountPercent: product.discountPercent || undefined,
+      discountPercent: getDisplayDiscountPercent(product.price, product.mrp) || undefined,
       image: product.images?.[0] || fallbackImage,
     });
   }
@@ -772,7 +773,7 @@ export default function ProductsPage() {
                                 Rs. {product.mrp}
                               </span>{" "}
                               <span className="font-medium text-[#8a6a30]">
-                                {product.discountPercent || 0}% off
+                                {getDisplayDiscountPercent(product.price, product.mrp)}% off
                               </span>
                             </p>
                           )}

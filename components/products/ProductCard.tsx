@@ -1,4 +1,5 @@
 import Image from 'next/image';
+import { getDisplayDiscountPercent } from '@/lib/display-discount';
 import Link from 'next/link';
 import { Button } from '@/components/ui/Button';
 import { Card, CardContent, CardFooter, CardTitle } from '@/components/ui/Card';
@@ -63,7 +64,8 @@ export default function ProductCard({
   const addWishlistItem = useWishlistStore((state) => state.addItem);
   const removeWishlistItem = useWishlistStore((state) => state.removeItem);
   const isInWishlist = useWishlistStore((state) => state.isInWishlist);
-  const hasDeal = Boolean(mrp && mrp > price);
+  const displayedDiscount = getDisplayDiscountPercent(price, mrp);
+  const hasDeal = displayedDiscount > 0;
   const wishlistActive = isInWishlist(id);
   const available = Number(availableStock ?? inventory ?? 0);
   const low = Number(lowStockThreshold ?? 10);
@@ -113,7 +115,7 @@ export default function ProductCard({
               category,
               price,
               mrp: mrp || undefined,
-              discountPercent: discountPercent || undefined,
+              discountPercent: displayedDiscount || undefined,
               shippingCharge: shippingCharge || undefined,
               image,
             });
@@ -129,7 +131,7 @@ export default function ProductCard({
           <span className="truncate">{category}</span>
           {hasDeal && (
             <span className="shrink-0 font-medium text-[#8a6a30]">
-              {discountPercent || 0}% off
+              {displayedDiscount}% off
             </span>
           )}
         </div>
@@ -161,7 +163,7 @@ export default function ProductCard({
               category,
               price,
               mrp: mrp || undefined,
-              discountPercent: discountPercent || undefined,
+              discountPercent: displayedDiscount || undefined,
               shippingCharge: shippingCharge || undefined,
               image,
             })
