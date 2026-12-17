@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { requireAdminApiUser } from '@/lib/admin-auth';
 import { ORDER_STATUSES } from '@/lib/order-status';
 import { prisma } from '@/lib/prisma';
-import { getOrderTrustSnapshot } from '@/lib/trust';
+import { getOrderTrustSnapshots } from '@/lib/trust-read-batch';
 
 export const runtime = 'nodejs';
 
@@ -79,12 +79,8 @@ export async function GET(request: NextRequest) {
     }),
   ]);
 
-  const ordersWithTrust = await Promise.all(
-    orders.map(async (order) => ({
-      ...order,
-      trust: await getOrderTrustSnapshot(order.id, false),
-    })),
-  );
+  const snapshots = await getOrderTrustSnapshots(orders.map(order => order.id));
+  const ordersWithTrust = orders.map(order => ({ ...order, trust: snapshots.get(order.id) }));
 
   return NextResponse.json({
     orders: ordersWithTrust,

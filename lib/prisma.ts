@@ -1,3 +1,4 @@
+import {observeReleasePool,productionReleaseReview,releaseReviewAuthorized,attestProductionReleaseRole} from './production-release-review';
 import type { Prisma } from '@prisma/client';
 import { attestationAuthorized, catalogAcceptanceOperation, isGuardedPreview, runtimeBinding } from './preview-policy';
 import { acceptanceDatabaseMatches } from './acceptance-target';
@@ -33,6 +34,7 @@ export const isPostgres =
 
 function getOrCreatePostgresClient() {
   if (global.prisma && global.prismaPgPool) {
+    observeReleasePool(global.prismaPgPool);
     return global.prisma;
   }
 
@@ -42,6 +44,7 @@ function getOrCreatePostgresClient() {
       connectionString: databaseUrl,
       ...getPostgresPoolConfig(),
     });
+  observeReleasePool(pool);
   const client = new PrismaClient({
     adapter: new PrismaPg(pool),
   });
@@ -139,3 +142,9 @@ export async function catalogAcceptanceTransaction<T>(request: Request, operatio
   }, { maxWait: 3000, timeout: 10000 });
 }
 export const prisma = process.env.ZYLO_PREVIEW_BUILD === '1' ? disabledBuildDatabase() : preview ? getQuotePreviewClient() : isGuardedPreview(process.env) ? createPreviewClient() : isPostgres ? getOrCreatePostgresClient() : getOrCreateSqliteClient();
+
+export async function inspectProductionReleaseRole(authorization:string|null,hostname:string){
+ if(!releaseReviewAuthorized(authorization,hostname)||!productionReleaseReview()||process.env.DATABASE_URL!==databaseUrl||isGuardedPreview(process.env)||preview)throw Error('PRODUCTION_RELEASE_REVIEWER_REQUIRED');
+ const base=getOrCreatePostgresClient(),pool=global.prismaPgPool;if(!pool)throw Error('PRODUCTION_RELEASE_POOL_REQUIRED');
+ return base.$transaction(tx=>attestProductionReleaseRole(tx,pool),{maxWait:3000,timeout:15000});
+}

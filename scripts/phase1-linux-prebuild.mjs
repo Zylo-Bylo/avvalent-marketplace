@@ -1,3 +1,4 @@
+import {smokePackagedProduction} from './phase1-production-smoke.mjs';
 import fs from 'node:fs';import path from 'node:path';import net from 'node:net';import {execFileSync,spawn} from 'node:child_process';import {createHash} from 'node:crypto';
 import {materializeRuntimeReferences,includePublicCA,smokePackagedRole} from './phase1-packaged-smoke.mjs';
 const root=process.cwd(),out=path.join(root,'release-evidence');fs.mkdirSync(out,{recursive:true});
@@ -37,5 +38,5 @@ try{
  execFileSync('tar',['--sort=name','--mtime=@0','--owner=0','--group=0','--numeric-owner','-czf',path.join(out,'deployable-preview.tgz'),'-C',root,'.vercel/output'],{stdio:'inherit'});
  receipt.archivePrefix='.vercel/output';
  const artifact=fs.readFileSync(path.join(out,'deployable-preview.tgz'));if(artifact.length>100*1024*1024)stop('ARTIFACT_SIZE_BUDGET_EXCEEDED');receipt.artifactBytes=artifact.length;receipt.artifactSHA256=hash(artifact);
- receipt.packagedSmoke=await smokePackagedRole(path.join(out,'deployable-preview.tgz'),receipt.sourceCommit);if(receipt.packagedSmoke.status!=='PASS')stop('PACKAGED_RUNTIME_SMOKE_BLOCKED');receipt.status='PASS';
+ receipt.packagedSmoke=await smokePackagedRole(path.join(out,'deployable-preview.tgz'),receipt.sourceCommit);if(receipt.packagedSmoke.status!=='PASS')stop('PACKAGED_RUNTIME_SMOKE_BLOCKED');receipt.productionCompatibility=await smokePackagedProduction(path.join(out,'deployable-preview.tgz'),receipt.sourceCommit);if(receipt.productionCompatibility.status!=='PASS')stop('PRODUCTION_CONTEXT_COMPATIBILITY_BLOCKED');receipt.status='PASS';
 }catch(e){receipt.errorCategory=/^[A-Z0-9_]+$/.test(e.message)?e.message:'BUILD_FAILURE_REDACTED';console.error(receipt.errorCategory);process.exitCode=1;}finally{receipt.finishedUTC=new Date().toISOString();fs.writeFileSync(path.join(out,'build-receipt.json'),JSON.stringify(receipt,null,2));}
