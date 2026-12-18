@@ -11,6 +11,7 @@ import { PrismaClient } from '@prisma/client';
 import { PrismaBetterSqlite3 } from '@prisma/adapter-better-sqlite3';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { Pool } from 'pg';
+import { attachDatabasePool } from '@vercel/functions';
 import { getPostgresPoolConfig } from '@/lib/database-pool-config';
 
 import { quotePreviewRequested, readQuotePreviewConfig } from './quote-preview-policy';
@@ -44,6 +45,10 @@ function getOrCreatePostgresClient() {
       connectionString: databaseUrl,
       ...getPostgresPoolConfig(),
     });
+  // Fluid Compute can suspend the worker before pg's idle timer runs. Register
+  // the one shared pool so idle clients close before suspension. Borrowed
+  // transaction clients remain owned by pg/Prisma until they are released.
+  if (process.env.VERCEL === '1' && !global.prismaPgPool) attachDatabasePool(pool);
   observeReleasePool(pool);
   const client = new PrismaClient({
     adapter: new PrismaPg(pool),

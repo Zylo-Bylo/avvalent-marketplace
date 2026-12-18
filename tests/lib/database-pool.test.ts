@@ -29,10 +29,12 @@ const constructors = vi.hoisted(() => {
     }),
     PrismaBetterSqlite3: vi.fn(),
     dotenvConfig: vi.fn(),
+    attachDatabasePool: vi.fn(),
   };
 });
 
 vi.mock('pg', () => ({ Pool: constructors.Pool }));
+vi.mock('@vercel/functions', () => ({ attachDatabasePool: constructors.attachDatabasePool }));
 vi.mock('@prisma/adapter-pg', () => ({ PrismaPg: constructors.PrismaPg }));
 vi.mock('@prisma/client', () => ({ PrismaClient: constructors.PrismaClient }));
 vi.mock('@prisma/adapter-better-sqlite3', () => ({
@@ -92,6 +94,7 @@ describe('canonical Prisma client construction', () => {
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     clearDatabaseGlobals();
     delete process.env.DATABASE_URL;
     delete process.env.DB_POOL_MAX;
@@ -113,6 +116,24 @@ describe('canonical Prisma client construction', () => {
     expect(constructors.PrismaClient).toHaveBeenCalledWith({
       adapter: constructors.adapter,
     });
+  });
+
+  it('registers the shared pg pool exactly once in Vercel, including module re-evaluation', async () => {
+    vi.stubEnv('VERCEL', '1');
+    vi.stubEnv('VERCEL_ENV', 'production');
+    const first = await import('@/lib/prisma');
+    expect(constructors.attachDatabasePool).toHaveBeenCalledExactlyOnceWith(constructors.pool);
+    vi.resetModules();
+    const second = await import('@/lib/prisma');
+    expect(second.prisma).toBe(first.prisma);
+    expect(constructors.attachDatabasePool).toHaveBeenCalledTimes(1);
+    expect(constructors.Pool).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves ordinary local runtime free of Vercel lifecycle hooks', async () => {
+    vi.stubEnv('VERCEL', undefined);
+    await import('@/lib/prisma');
+    expect(constructors.attachDatabasePool).not.toHaveBeenCalled();
   });
 
   it('uses the validated pool-size override in the canonical module', async () => {

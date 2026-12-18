@@ -1,7 +1,8 @@
 {
   "git": {
     "deploymentEnabled": {
-      "codex/phase1-production-release-20261215": false
+      "codex/phase1-production-release-20261215": false,
+      "codex/phase1-pool-lifecycle-20261218": false
     }
   },
   "framework": "nextjs",
