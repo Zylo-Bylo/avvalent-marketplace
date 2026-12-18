@@ -56,9 +56,10 @@ describe("protected admin auth mapping", () => {
 
     expect(state).toEqual({
       status: "authorized",
-      user: { id: "auth-admin-1", role: "ADMIN" },
+      user: { id: "app-admin-1", role: "ADMIN" },
     });
     expect(mocks.prisma.$queryRaw).toHaveBeenCalled();
+    expect(mocks.prisma.$queryRaw.mock.calls[0].slice(1)).toEqual(["app-admin-1"]);
   });
 
   it("fails closed when AuthIdentityMapping is missing", async () => {

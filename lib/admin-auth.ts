@@ -63,7 +63,9 @@ export async function getAdminAuthState(): Promise<AdminAuthState> {
 
   const record = records[0];
   if (record?.protected_role === 'ADMIN' && record.app_role === 'ADMIN') {
-    return { status: 'authorized', user: { id: record.user_id, role: 'ADMIN' } };
+    // The protected Auth identity proves authorization. Application actor FKs
+    // reference public.User.id, which was bound in the verified mapping query.
+    return { status: 'authorized', user: { id: session.userId, role: 'ADMIN' } };
   }
 
   return { status: 'forbidden', userId: session.userId };
